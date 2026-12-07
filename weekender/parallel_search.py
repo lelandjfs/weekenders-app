@@ -15,6 +15,7 @@ Benefits:
 import os
 import re
 import requests
+from datetime import datetime
 from typing import List, Dict, Any, Optional, Set
 from dotenv import load_dotenv
 
@@ -96,7 +97,7 @@ def search_restaurants(city: str, neighborhoods: List[str] = None) -> List[Dict[
     objective = f"Find the best restaurants in {city}{hood_str} - hidden gems, local favorites, new openings, best dining experiences. Focus on quality restaurants that locals recommend."
 
     queries = [
-        f"best restaurants {city} 2025",
+        f"best restaurants {city} {datetime.now().year}",
         f"hidden gem restaurants {city} locals",
         f"new restaurant openings {city}",
         f"best dining {city} Eater"
@@ -135,7 +136,7 @@ def search_locations(city: str) -> List[Dict[str, Any]]:
 
     queries = [
         f"hidden gems {city} locals only",
-        f"best things to do {city} 2025",
+        f"best things to do {city} {datetime.now().year}",
         f"unique attractions {city}",
         f"{city} off beaten path"
     ]
