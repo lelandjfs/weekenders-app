@@ -9,7 +9,7 @@ Exposes endpoints for searching weekend activities.
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Optional
+from typing import Literal, Optional
 import os
 
 # Import the runner
@@ -38,7 +38,7 @@ app.add_middleware(
 
 class SearchRequest(BaseModel):
     city: str
-    weekend: str = "this"  # "this", "next", or custom dates
+    weekend: Literal["this", "next", "two-weeks"] = "this"
     start_date: Optional[str] = None  # YYYY-MM-DD for custom
     end_date: Optional[str] = None
 
@@ -65,7 +65,7 @@ async def health():
 
 
 @app.get("/cache-status")
-async def cache_status():
+def cache_status():
     """Check Redis cache connection status."""
     from cache import get_redis, get_last_error
     client = get_redis()
@@ -90,12 +90,16 @@ async def cache_status():
 
 
 @app.post("/search", response_model=SearchResponse)
-async def search_weekend(request: SearchRequest):
+def search_weekend(request: SearchRequest):
     """
     Search for weekend activities in a city.
 
+    Declared as a plain ``def`` so FastAPI runs it in its threadpool; the
+    pipeline is blocking (requests + thread pools) and would otherwise freeze
+    the event loop, stalling /health and every other request for ~5-13s.
+
     - **city**: City name (e.g., "San Francisco", "Austin")
-    - **weekend**: "this" for this weekend, "next" for next weekend
+    - **weekend**: "this", "next", or "two-weeks"
     """
     try:
         # Run the multi-agent pipeline
@@ -120,7 +124,7 @@ async def search_weekend(request: SearchRequest):
 
 
 @app.get("/dates/{weekend}")
-async def get_dates(weekend: str):
+def get_dates(weekend: str):
     """Get the date range for a weekend option."""
     start, end = get_weekend_dates(weekend)
     return {"start_date": start, "end_date": end}

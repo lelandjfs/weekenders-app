@@ -25,6 +25,7 @@ load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 # =============================================================================
 
 TICKETMASTER_API_KEY = os.getenv("TICKETMASTER_API_KEY")
+# Legacy: only the unused weekender/tools.py (old CLI agent) still reads this. Safe to delete both.
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY")

@@ -17,6 +17,17 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import TICKETMASTER_API_KEY, TICKETMASTER_RESULTS_LIMIT
 
+_WEEKENDER_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender")
+sys.path.append(_WEEKENDER_DIR)
+try:
+    from diagnostics import record_error, record_request_exception
+except ImportError:  # tool used standalone, outside the Weekender API
+    def record_error(*args, **kwargs):
+        pass
+
+    def record_request_exception(*args, **kwargs):
+        pass
+
 
 class TicketmasterInput(BaseModel):
     """Input schema for Ticketmaster search."""
@@ -62,6 +73,10 @@ def search_ticketmaster(
         - genre: Music genre
     """
     url = "https://app.ticketmaster.com/discovery/v2/events.json"
+    if not TICKETMASTER_API_KEY:
+        record_error("Ticketmaster", "config", "TICKETMASTER_API_KEY is not configured")
+        return []
+
 
     params = {
         "apikey": TICKETMASTER_API_KEY,
@@ -104,7 +119,10 @@ def search_ticketmaster(
         return formatted
 
     except requests.RequestException as e:
-        print(f"Ticketmaster API error: {e}")
+        record_request_exception("Ticketmaster", e)
+        # str(e) can contain the request URL (and so the API key); log only the type/status
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        print(f"Ticketmaster API error: {type(e).__name__} (HTTP {status})")
         return []
 
 

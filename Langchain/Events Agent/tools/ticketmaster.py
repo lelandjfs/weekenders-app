@@ -22,6 +22,17 @@ from config import (
     get_city_coordinates
 )
 
+_WEEKENDER_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender")
+sys.path.append(_WEEKENDER_DIR)
+try:
+    from diagnostics import record_error, record_request_exception
+except ImportError:  # tool used standalone, outside the Weekender API
+    def record_error(*args, **kwargs):
+        pass
+
+    def record_request_exception(*args, **kwargs):
+        pass
+
 
 class TicketmasterEventsInput(BaseModel):
     """Input schema for Ticketmaster events search."""
@@ -101,6 +112,10 @@ def _search_classification(
 ) -> List[Dict]:
     """Search a specific Ticketmaster classification."""
     url = "https://app.ticketmaster.com/discovery/v2/events.json"
+    if not TICKETMASTER_API_KEY:
+        record_error("Ticketmaster", "config", "TICKETMASTER_API_KEY is not configured")
+        return []
+
 
     params = {
         "apikey": TICKETMASTER_API_KEY,
@@ -145,7 +160,10 @@ def _search_classification(
         return formatted
 
     except requests.RequestException as e:
-        print(f"   ⚠️ Ticketmaster API error ({classification_name}): {e}")
+        record_request_exception("Ticketmaster", e)
+        # str(e) can contain the request URL (and so the API key); log only the type/status
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        print(f"   ⚠️ Ticketmaster API error ({classification_name}): {type(e).__name__} (HTTP {status})")
         return []
 
 

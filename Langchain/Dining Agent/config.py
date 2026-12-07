@@ -18,9 +18,6 @@ load_dotenv()
 # Google Places API
 GOOGLE_PLACES_KEY = os.getenv("GOOGLE_PLACES_KEY")
 
-# Tavily API for web search
-TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
-
 # Anthropic API (for Claude Haiku)
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 

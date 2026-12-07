@@ -18,6 +18,8 @@ import requests
 from typing import List, Dict, Any, Optional, Set
 from dotenv import load_dotenv
 
+from diagnostics import record_error, record_request_exception
+
 load_dotenv()
 
 # Parallel AI API configuration
@@ -43,6 +45,7 @@ def search_web(
     """
     if not PARALLEL_API_KEY:
         print("   Warning: PARALLEL_API_KEY not set")
+        record_error("Parallel AI web search", "config", "PARALLEL_API_KEY is not configured")
         return {"results": [], "error": "API key not configured"}
 
     try:
@@ -70,7 +73,12 @@ def search_web(
 
         return data
 
+    except requests.RequestException as e:
+        record_request_exception("Parallel AI web search", e)
+        print(f"   Warning: Parallel search error: {e}")
+        return {"results": [], "error": str(e)}
     except Exception as e:
+        record_error("Parallel AI web search", "error", f"{type(e).__name__}: unexpected response")
         print(f"   Warning: Parallel search error: {e}")
         return {"results": [], "error": str(e)}
 
