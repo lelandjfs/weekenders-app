@@ -68,10 +68,10 @@ Expect roughly 10-15s once Parallel + Haiku aggregation run again (estimate, not
 | 11 | Med | Google Places `photo_url` values return 403 (no key/size params) and the frontend never uses them; about 51 of 71 results carry a dead link. |
 | 12 | Med | Ticketmaster API errors were logged with the full URL, including the API key, into Render logs. Fixed here (status/type only). |
 | 13 | Low | CORS list contains `https://*.vercel.app`, which Starlette treats literally (never matches). Prod origin works; previews don't. Not a security boundary since the API is open. |
-| 14 | Low | Dependencies are unpinned (`>=`), no lockfile. A fresh install today resolves cleanly (langchain 1.5, langgraph 1.2, langchain-anthropic 1.9, anthropic SDK 2.18, fastapi 0.165; pip-audit and npm audit report nothing). `runtime.txt` pins 3.11.7, which Render does not read (it uses `PYTHON_VERSION`); unused `gunicorn`. Frontend: React 19.2, Vite 7.3, Node 24; minor updates available, no vulnerabilities. |
+| 14 | Low | Dependencies are unpinned (`>=`), no lockfile. A fresh install today resolves cleanly (langchain 1.5, langgraph 1.2, langchain-anthropic 1.9, anthropic SDK 2.18, fastapi 0.165; pip-audit and npm audit report nothing). `runtime.txt` pins 3.11.7, which Render does not appear to read (its docs use `PYTHON_VERSION` or `.python-version`; verify the deployed version in a build log); unused `gunicorn`. Frontend: React 19.2, Vite 7.3, Node 24; minor updates available, no vulnerabilities. |
 | 15 | Low | Tests/CI: there were none (only three manual agent scripts). Added pytest suite + GitHub Actions here. Frontend `eslint` has 12 pre-existing errors. |
 | 16 | Low | Frontend: ~130 inline-style blocks, no `@media` queries, 1,955-line single component, a fixed 40px page padding, no explicit empty state. Loading state exists (button spinner). |
-| 17 | Low | Observability: only `print` logs, no request IDs, no alerting; LangSmith tracing enabled but nothing verifies it works. Render keeps ~1 day of retained logs here. |
+| 17 | Low | Observability: only `print` logs, no request IDs, no alerting; LangSmith tracing enabled but nothing verifies it works.. |
 | 18 | Low | Hardcoded "2025" in Parallel search queries (fixed here). |
 
 ## 5. What changed in the draft PRs
