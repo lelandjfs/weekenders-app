@@ -11,6 +11,7 @@ Supports:
 """
 
 import os
+import time
 import json
 import redis
 import hashlib
@@ -20,18 +21,27 @@ from datetime import timedelta
 # Redis connection
 _redis_client = None
 _connection_attempted = False
+_last_attempt = 0.0
+_last_error = None
+
+# If the first connection attempt fails (e.g. Redis briefly unavailable at boot),
+# try again after this many seconds instead of disabling the cache until restart.
+RETRY_AFTER_SECONDS = 60
 
 CACHE_TTL = timedelta(days=3)
 
 
 def get_redis() -> redis.Redis:
     """Get Redis client (lazy initialization)."""
-    global _redis_client, _connection_attempted
+    global _redis_client, _connection_attempted, _last_attempt, _last_error
 
     if _connection_attempted:
-        return _redis_client
+        if _redis_client is not None or (time.time() - _last_attempt) < RETRY_AFTER_SECONDS:
+            return _redis_client
 
     _connection_attempted = True
+    _last_attempt = time.time()
+    _last_error = None
 
     # Check for Upstash/cloud Redis URL first
     redis_url = os.getenv("REDIS_URL") or os.getenv("UPSTASH_REDIS_URL")
@@ -62,9 +72,11 @@ def get_redis() -> redis.Redis:
     except (redis.ConnectionError, redis.TimeoutError) as e:
         print(f"   [Cache] Redis not available - caching disabled ({e})")
         _redis_client = None
+        _last_error = str(e)
     except Exception as e:
         print(f"   [Cache] Redis error - caching disabled ({e})")
         _redis_client = None
+        _last_error = str(e)
 
     return _redis_client
 
@@ -132,3 +144,8 @@ def clear_cache(city: str = None) -> int:
     except Exception as e:
         print(f"   [Cache] Error clearing: {e}")
         return 0
+
+
+def get_last_error() -> Optional[str]:
+    """Last Redis connection error (None if connected or never attempted)."""
+    return _last_error

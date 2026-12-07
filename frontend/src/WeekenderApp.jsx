@@ -67,6 +67,7 @@ const WeekenderApp = () => {
     // Mountain
     { name: 'Denver', state: 'CO', lat: 39.7392, lon: -104.9903 },
     { name: 'Boulder', state: 'CO', lat: 40.0150, lon: -105.2705 },
+    { name: 'Fort Collins', state: 'CO', lat: 40.5853, lon: -105.0844 },
     { name: 'Salt Lake City', state: 'UT', lat: 40.7608, lon: -111.8910 },
     { name: 'Phoenix', state: 'AZ', lat: 33.4484, lon: -112.0740 },
     { name: 'Tucson', state: 'AZ', lat: 32.2226, lon: -110.9747 },

@@ -11,7 +11,7 @@ Purpose:
 - Sets appropriate search radii for different query types
 - Identifies trendy neighborhoods for large metros
 
-Model: claude-3-5-haiku-20241022 (NOT Sonnet/Opus - per user request)
+Model: claude-haiku-4-5-20251001 (NOT Sonnet/Opus - per user request)
 """
 
 import json
@@ -68,11 +68,11 @@ def create_context_router():
     """
     Creates the LLM for context routing.
 
-    IMPORTANT: Uses claude-3-5-haiku-20241022 (cheapest model)
+    IMPORTANT: Uses claude-haiku-4-5-20251001 (cheapest model)
     Cost: ~$0.0003 per query
     """
     return ChatAnthropic(
-        model="claude-3-5-haiku-20241022",  # HAIKU only - cheap and fast
+        model=os.getenv("ANTHROPIC_HAIKU_MODEL", "claude-haiku-4-5-20251001"),  # HAIKU only - cheap and fast
         anthropic_api_key=CLAUDE_API_KEY,
         temperature=0,  # Deterministic for consistent routing
         max_tokens=1000  # Enough for JSON response
