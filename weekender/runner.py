@@ -29,6 +29,8 @@ from langsmith import traceable
 from config import setup_langsmith, get_local_ticketmaster_dates, _tz_finder
 from cache import get_cached, set_cached
 from diagnostics import start_collection, record_error, dedupe, submit_with_context
+from categories import normalize_event_categories
+import geocode
 
 # Initialize LangSmith tracing at module load (before any @traceable functions run)
 setup_langsmith()
@@ -697,12 +699,24 @@ def run_pipeline(city: str, coords: Optional[tuple], start_date: str, end_date: 
 
     data: Dict[str, list] = {}
     finalized = set()
+    final_items: Dict[str, list] = {}
 
     def section(category, items, final):
         if category in finalized:
             return
         if final:
             finalized.add(category)
+        if category == "events":
+            items = normalize_event_categories(items)
+        if final:
+            final_items[category] = items or []
+            if coords:
+                # Start slow (1 req/s) venue lookups now so they overlap with
+                # the other categories still being merged.
+                try:
+                    geocode.apply_cached_and_enqueue(category, items or [], city, (float(lat), float(lon)))
+                except Exception as e:
+                    print(f"   Geocode enqueue failed: {type(e).__name__}")
         emit({"type": "section", "category": category, "items": items or [], "final": final})
 
     with ThreadPoolExecutor(max_workers=10) as ex:
@@ -801,6 +815,31 @@ def run_pipeline(city: str, coords: Optional[tuple], start_date: str, end_date: 
     for category in CATEGORIES:  # safety net: every category ends final
         if category not in finalized:
             section(category, [], True)
+
+    # Map coordinates for web picks: reuse coords of known places, then use
+    # cached Nominatim lookups. Uncached lookups run on a 1 req/s background
+    # worker; the stream waits at most GEOCODE_END_WAIT_S for them.
+    if coords:
+        t_geo = time.time()
+        try:
+            geo_filled = geocode.reuse_known_coords(final_items)
+            center = (float(lat), float(lon))
+            for category in CATEGORIES:
+                filled, _ = geocode.apply_cached_and_enqueue(category, final_items.get(category, []), city, center)
+                geo_filled += filled
+            geocode.wait_for_queue()
+            for category in CATEGORIES:
+                # apply cached results only; don't queue more work after the stream ends
+                filled, _ = geocode.apply_cached_and_enqueue(category, final_items.get(category, []), city, center,
+                                                             enqueue=False)
+                geo_filled += filled
+            if geo_filled:
+                for category in CATEGORIES:
+                    emit({"type": "section", "category": category,
+                          "items": final_items.get(category, []), "final": True})
+        except Exception as e:  # never fail a search because of the map
+            print(f"   Geocoding web picks failed: {type(e).__name__}: {e}")
+        timings["geocode"] = int((time.time() - t_geo) * 1000)
 
     timings["total"] = int((time.time() - t0) * 1000)
     emit({"type": "done", "errors": dedupe(errors + collected_errors), "timings_ms": timings})

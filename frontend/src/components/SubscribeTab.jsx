@@ -9,7 +9,7 @@ export default function SubscribeTab() {
       <p style={{ fontSize: 15, color: 'rgba(255,255,255,0.4)' }}>
         We&apos;re putting the finishing touches on our weekly digest.<br />Check back soon!
       </p>
-      <p className="sources-note">Sources: Ticketmaster • Google Places • Parallel • Eater • The Infatuation • Reddit • Atlas Obscura</p>
+      <p className="sources-note">Sources: Ticketmaster • Google Places • Parallel • Claude</p>
     </div>
   );
 }
