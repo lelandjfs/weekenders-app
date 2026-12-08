@@ -145,7 +145,7 @@ def _parse_web_pages_batched(
 def _parse_batch(pages: List[str], city: str, start_date: str, end_date: str) -> List[Dict[str, Any]]:
     """Parse a batch of pages with Claude Haiku."""
     llm = ChatAnthropic(
-        model="claude-3-5-haiku-20241022",
+        model=os.getenv("ANTHROPIC_HAIKU_MODEL", "claude-haiku-4-5-20251001"),
         anthropic_api_key=ANTHROPIC_API_KEY,
         temperature=0,
         max_tokens=4000

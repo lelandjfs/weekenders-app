@@ -6,6 +6,7 @@ Tools for the concert discovery agent using LangGraph.
 Each tool can be called by the LLM to gather concert information.
 """
 
+import os
 import json
 import re
 import requests
@@ -44,7 +45,7 @@ def analyze_location(city: str) -> Dict[str, Any]:
         Dictionary with latitude, longitude, and recommended search radius.
     """
     llm = ChatAnthropic(
-        model="claude-3-5-haiku-20241022",
+        model=os.getenv("ANTHROPIC_HAIKU_MODEL", "claude-haiku-4-5-20251001"),
         anthropic_api_key=ANTHROPIC_API_KEY,
         temperature=0,
         max_tokens=500
@@ -411,7 +412,7 @@ def aggregate_concerts(
 
     # Use Claude to parse web pages
     llm = ChatAnthropic(
-        model="claude-3-5-haiku-20241022",
+        model=os.getenv("ANTHROPIC_HAIKU_MODEL", "claude-haiku-4-5-20251001"),
         anthropic_api_key=ANTHROPIC_API_KEY,
         temperature=0,
         max_tokens=8000

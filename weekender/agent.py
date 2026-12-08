@@ -5,6 +5,7 @@ LangGraph Concert Agent
 A ReAct-style agent using LangGraph's prebuilt patterns.
 """
 
+import os
 import json
 from typing import List, Dict, Any
 from datetime import datetime, timedelta
@@ -48,7 +49,7 @@ After aggregation, summarize the concerts found. Be concise.
 def get_model():
     """Get Claude model."""
     return ChatAnthropic(
-        model="claude-sonnet-4-20250514",
+        model=os.getenv("ANTHROPIC_SONNET_MODEL", "claude-sonnet-4-6"),
         anthropic_api_key=ANTHROPIC_API_KEY,
         temperature=0,
         max_tokens=4096

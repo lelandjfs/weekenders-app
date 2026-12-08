@@ -93,7 +93,7 @@ _ALL_TOOLS = _import_all_tools()
 def get_model():
     """Get Claude model for agents."""
     return ChatAnthropic(
-        model="claude-sonnet-4-20250514",
+        model=os.getenv("ANTHROPIC_SONNET_MODEL", "claude-sonnet-4-6"),
         anthropic_api_key=ANTHROPIC_API_KEY,
         temperature=0,
         max_tokens=8192  # Increased from 4096 to prevent truncation

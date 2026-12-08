@@ -55,6 +55,7 @@ const WeekenderApp = () => {
     // Mountain
     { name: 'Denver', state: 'CO' },
     { name: 'Boulder', state: 'CO' },
+    { name: 'Fort Collins', state: 'CO' },
     { name: 'Salt Lake City', state: 'UT' },
     { name: 'Phoenix', state: 'AZ' },
     { name: 'Tucson', state: 'AZ' },

@@ -67,7 +67,7 @@ async def health():
 @app.get("/cache-status")
 async def cache_status():
     """Check Redis cache connection status."""
-    from cache import get_redis
+    from cache import get_redis, get_last_error
     client = get_redis()
     if client:
         try:
@@ -79,6 +79,13 @@ async def cache_status():
             }
         except Exception as e:
             return {"connected": False, "error": str(e)}
+    redis_url_set = bool(os.getenv("REDIS_URL") or os.getenv("UPSTASH_REDIS_URL"))
+    if redis_url_set:
+        return {
+            "connected": False,
+            "reason": "REDIS_URL is set but the connection failed",
+            "error": get_last_error(),
+        }
     return {"connected": False, "reason": "No Redis URL configured"}
 
 

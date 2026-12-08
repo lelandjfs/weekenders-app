@@ -74,6 +74,10 @@ def discover_neighborhoods(city: str, max_neighborhoods: int = 5) -> List[str]:
                 },
                 timeout=10
             )
+            if response.status_code in (401, 403):
+                # Bad/expired key: remaining queries would fail the same way
+                print(f"   ⚠️ Tavily rejected the API key (HTTP {response.status_code}); skipping neighborhood discovery")
+                break
             response.raise_for_status()
             data = response.json()
 
@@ -109,7 +113,7 @@ def _extract_with_haiku(
     Use Claude Haiku to extract neighborhood names from search results.
     """
     llm = ChatAnthropic(
-        model="claude-3-5-haiku-20241022",
+        model=os.getenv("ANTHROPIC_HAIKU_MODEL", "claude-haiku-4-5-20251001"),
         anthropic_api_key=ANTHROPIC_API_KEY,
         temperature=0,
         max_tokens=1000
