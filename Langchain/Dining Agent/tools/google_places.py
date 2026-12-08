@@ -32,6 +32,16 @@ except ImportError:  # tool used standalone, outside the Weekender API
 
     def record_request_exception(*args, **kwargs):
         pass
+try:
+    from quota import google_budget
+except ImportError:
+    class _NoBudget:
+        def try_consume(self, n=1):
+            return True
+    google_budget = _NoBudget()
+
+# Neighborhood-specific queries on top of the city-wide one
+MAX_NEIGHBORHOOD_QUERIES = 2
 
 
 class GooglePlacesInput(BaseModel):
@@ -71,25 +81,18 @@ def search_google_places(
     # Build search queries as (query_string, neighborhood_name) tuples
     queries = []
 
-    if neighborhoods:
-        for hood in neighborhoods:
-            if cuisine_type:
-                queries.append((f"best {cuisine_type} restaurants in {hood}, {city}", hood))
-            else:
-                queries.append((f"best restaurants in {hood}, {city}", hood))
-    else:
-        # City-wide search
-        if cuisine_type:
-            queries.append((f"best {cuisine_type} restaurants in {city}", None))
-        else:
-            queries.append((f"best restaurants in {city}", None))
-            queries.append((f"highly rated restaurants in {city}", None))
-            queries.append((f"popular restaurants in {city}", None))
+    # Cost: every query is one billed Text Search call ($35/1k). One city-wide
+    # query plus the top 2 neighborhoods, 20 results each, replaces the old
+    # 5 neighborhoods x 10 (or 3 overlapping city-wide queries).
+    what = f"best {cuisine_type} restaurants" if cuisine_type else "best restaurants"
+    queries.append((f"{what} in {city}", None))
+    for hood in (neighborhoods or [])[:MAX_NEIGHBORHOOD_QUERIES]:
+        queries.append((f"{what} in {hood}, {city}", hood))
 
     print(f"   → Searching Google Places ({len(queries)} queries)...")
 
     for query, hood in queries:
-        results = _search_places_text(query, MAX_RESULTS_PER_NEIGHBORHOOD)
+        results = _search_places_text(query, 20)
 
         for place in results:
             # Get place ID for deduplication
@@ -115,6 +118,10 @@ def search_google_places(
 def _search_places_text(query: str, max_results: int = 10) -> List[Dict]:
     """Execute a text search query against Google Places API."""
     url = "https://places.googleapis.com/v1/places:searchText"
+    if GOOGLE_PLACES_KEY and not google_budget.try_consume(1):
+        record_error("Google Places", "rate_limit",
+                     "Daily Google Places budget reached (GOOGLE_DAILY_CALL_CAP); skipped")
+        return []
     if not GOOGLE_PLACES_KEY:
         record_error("Google Places", "config", "GOOGLE_PLACES_KEY is not configured")
         return []
@@ -163,6 +170,7 @@ def _format_place(place: Dict, search_neighborhood: str = None) -> Dict[str, Any
     # Get opening hours
     hours = place.get("regularOpeningHours", {})
     open_now = hours.get("openNow")
+    location = place.get("location") or {}
 
     return {
         "name": name,
@@ -175,6 +183,8 @@ def _format_place(place: Dict, search_neighborhood: str = None) -> Dict[str, Any
         "website": place.get("websiteUri"),
         "google_maps_url": place.get("googleMapsUri"),
         "open_now": open_now,
+        "lat": location.get("latitude"),
+        "lng": location.get("longitude"),
         "source": "google_places"
     }
 

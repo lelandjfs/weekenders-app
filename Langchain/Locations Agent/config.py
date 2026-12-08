@@ -164,7 +164,13 @@ ATTRACTION_TYPES = [
 ]
 
 # Fields to request from Google Places API
+# Field mask decides the billing tier: rating/website/hours = Enterprise
+# ($35/1k). editorialSummary and photos were dropped: editorialSummary bumped
+# every call to Enterprise+Atmosphere ($40/1k) and photo URLs were unusable
+# without a key (HTTP 403) and never rendered.
 GOOGLE_PLACES_FIELDS = [
+    "places.id",
+    "places.location",
     "places.displayName",
     "places.formattedAddress",
     "places.rating",
@@ -174,8 +180,6 @@ GOOGLE_PLACES_FIELDS = [
     "places.googleMapsUri",
     "places.regularOpeningHours",
     "places.primaryType",
-    "places.editorialSummary",
-    "places.photos",
 ]
 
 # Minimum rating to include (1-5) - lower for attractions since they're unique

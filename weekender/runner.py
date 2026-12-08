@@ -2,18 +2,31 @@
 Weekender Parallel Runner
 ==========================
 
-Runs data fetching in parallel with Redis caching, then passes to agents for aggregation.
+Runs data fetching in parallel, then passes to agents for aggregation.
+
+Results are emitted as they arrive (``iter_search`` / ``run_pipeline``) so the
+API can stream Ticketmaster and Google/Parallel Places in ~2s while the slower
+web-search + Claude aggregation finishes. ``run_all_agents`` collects the same
+stream into the classic single JSON response.
+
+Caching (Redis) is off unless CACHE_ENABLED=true; see cache.py.
 """
 
 import sys
 import os
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timedelta
+import re
+import time
+import queue
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
+from datetime import date, datetime, timedelta
+from typing import Callable, Dict, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from langsmith import traceable
-from config import setup_langsmith, get_local_ticketmaster_dates
+from config import setup_langsmith, get_local_ticketmaster_dates, _tz_finder
 from cache import get_cached, set_cached
 from diagnostics import start_collection, record_error, dedupe, submit_with_context
 
@@ -113,63 +126,125 @@ CITY_COORDS = {
 }
 
 
-def get_coordinates(city: str) -> tuple:
-    """Get lat/lon for a city. Uses cache first, then geocoding API."""
+class CityNotFound(ValueError):
+    """The city could not be matched to a real US place."""
+
+
+_CITY_PATTERN = re.compile(r"^[A-Za-z\u00C0-\u024F][A-Za-z\u00C0-\u024F .'\-]{0,58}(,\s*[A-Za-z .]{2,30})?$")
+
+
+def normalize_city(raw: str) -> Tuple[str, str]:
+    """Split user input like "Fort Collins, CO" -> ("Fort Collins", "Fort Collins, CO")."""
+    text = " ".join((raw or "").split())
+    if not _CITY_PATTERN.match(text):
+        raise CityNotFound("Enter a US city name, like \"Denver\" or \"Fort Collins, CO\".")
+    name = text.split(",")[0].strip()
+    return name, text
+
+
+def get_coordinates(city: str, query: Optional[str] = None, strict: bool = False) -> Optional[tuple]:
+    """Get lat/lon for a city. Uses the built-in table first, then Nominatim.
+
+    strict=True raises CityNotFound when the geocoder positively finds no US
+    city/town (junk input), instead of returning None. Network failures never
+    raise: the search continues without coordinates.
+    """
     import requests
 
     city_lower = city.lower().strip()
     if city_lower in CITY_COORDS:
         return CITY_COORDS[city_lower]
 
-    # Try dynamic geocoding via Nominatim (OpenStreetMap)
-    print(f"  [Geocoding] Looking up coordinates for '{city}'...")
+    print(f"  [Geocoding] Looking up coordinates for '{query or city}'...")
     try:
         response = requests.get(
             "https://nominatim.openstreetmap.org/search",
             params={
-                "q": f"{city}, USA",
+                "q": query or city,
+                "countrycodes": "us",
+                "featureType": "settlement",  # cities/towns/villages, not streets or shops
                 "format": "json",
-                "limit": 1
+                "limit": 1,
             },
-            headers={"User-Agent": "WeekenderApp/1.0"},
+            headers={"User-Agent": "WeekenderApp/1.0 (weekenderapp.xyz)"},
             timeout=5
         )
-        if response.ok and response.json():
-            result = response.json()[0]
-            lat, lon = float(result["lat"]), float(result["lon"])
-            print(f"  [Geocoding] Found: {lat}, {lon}")
-            # Cache for future use
-            CITY_COORDS[city_lower] = (lat, lon)
-            return (lat, lon)
+        if response.ok:
+            found = response.json()
+            if found:
+                lat, lon = float(found[0]["lat"]), float(found[0]["lon"])
+                print(f"  [Geocoding] Found: {lat}, {lon}")
+                CITY_COORDS[city_lower] = (lat, lon)
+                return (lat, lon)
+            if strict:
+                raise CityNotFound(f"We couldn't find a US city called \"{query or city}\". "
+                                   "Check the spelling or pick one from the list.")
+    except CityNotFound:
+        raise
     except Exception as e:
-        print(f"  [Geocoding] Error: {e}")
+        print(f"  [Geocoding] Error: {type(e).__name__}")
 
     print(f"  [Geocoding] FAILED for '{city}' - results may be inaccurate")
-    # Return None to signal failure rather than wrong coordinates
     return None
 
 
-def get_weekend_dates(weekend: str = "this") -> tuple:
-    """Get start and end dates for weekend.
+def _today_in(tz_name: Optional[str]) -> datetime:
+    try:
+        return datetime.now(ZoneInfo(tz_name)) if tz_name else datetime.now()
+    except Exception:
+        return datetime.now()
 
-    Args:
-        weekend: "this", "next", or "two-weeks"
+
+def get_weekend_dates(weekend: str = "this", tz_name: Optional[str] = None) -> tuple:
+    """Fri-Sun date range for "this" / "next" / "two-weeks" (matches the UI).
+
+    "this" is the current or upcoming Friday-Sunday, never starting before
+    today: on Saturday it is Sat-Sun, on Sunday just Sun. "next" and
+    "two-weeks" are the following weekends (always full Fri-Sun).
     """
-    today = datetime.now()
-    days_until_thursday = (3 - today.weekday()) % 7
+    today = _today_in(tz_name).date()
+    weekday = today.weekday()  # Mon=0 ... Fri=4, Sat=5, Sun=6
+    if weekday <= 4:
+        friday = today + timedelta(days=4 - weekday)
+    else:
+        friday = today - timedelta(days=weekday - 4)  # this weekend's Friday (already started)
+    weeks = {"next": 1, "two-weeks": 2}.get(weekend, 0)
+    friday = friday + timedelta(days=7 * weeks)
+    sunday = friday + timedelta(days=2)
+    start = max(friday, today) if weeks == 0 else friday
+    return start.strftime("%Y-%m-%d"), sunday.strftime("%Y-%m-%d")
 
-    # If it's already past Thursday noon, default to next week
-    if days_until_thursday == 0 and today.hour >= 12:
-        days_until_thursday = 7
 
-    if weekend == "next":
-        days_until_thursday += 7
-    elif weekend == "two-weeks":
-        days_until_thursday += 14
+MAX_CUSTOM_DAYS = 7
+MAX_DAYS_AHEAD = 365
 
-    thursday = today + timedelta(days=days_until_thursday)
-    saturday = thursday + timedelta(days=2)
-    return thursday.strftime("%Y-%m-%d"), saturday.strftime("%Y-%m-%d")
+
+def validate_custom_dates(start_date: str, end_date: str, tz_name: Optional[str] = None) -> Tuple[str, str]:
+    """Check a custom range; raises ValueError with a user-facing message."""
+    try:
+        start = date.fromisoformat(start_date)
+        end = date.fromisoformat(end_date)
+    except (TypeError, ValueError):
+        raise ValueError("Dates must be YYYY-MM-DD.")
+    today = _today_in(tz_name).date()
+    if end < start:
+        raise ValueError("End date must be on or after the start date.")
+    if (end - start).days + 1 > MAX_CUSTOM_DAYS:
+        raise ValueError(f"Pick a range of {MAX_CUSTOM_DAYS} days or fewer.")
+    if end < today - timedelta(days=1):  # 1 day of slack for time zones
+        raise ValueError("Those dates are in the past.")
+    if start > today + timedelta(days=MAX_DAYS_AHEAD):
+        raise ValueError("Pick dates within the next year.")
+    return start.isoformat(), end.isoformat()
+
+
+def city_timezone(coords: Optional[tuple]) -> Optional[str]:
+    if not coords:
+        return None
+    try:
+        return _tz_finder.timezone_at(lat=coords[0], lng=coords[1])
+    except Exception:
+        return None
 
 
 # =============================================================================
@@ -431,6 +506,28 @@ def fetch_locations_web(city: str) -> dict:
         return {"data": [], "error": {"type": error_type, "message": str(e)}, "source": "Web Search"}
 
 
+@traceable(name="fetch_locations_places", run_type="tool", metadata={"category": "locations"})
+def fetch_locations_places(city: str, coords: Optional[tuple] = None) -> dict:
+    """Attractions: Parallel Places first ($1/1k), Google Places only as a fallback."""
+    cache_key = "locations_places"
+    cached = get_cached(cache_key, city)
+    if cached is not None:
+        return {"data": cached, "error": None, "source": "Places"}
+
+    print(f"   [Locations] Fetching from Parallel Places...")
+    try:
+        from attractions import search_attractions
+        results = search_attractions(city, coords)
+    except Exception as e:
+        print(f"   [Locations] Parallel Places error: {type(e).__name__}")
+        results = []
+    if results:
+        set_cached(cache_key, city, results)
+        return {"data": results, "error": None, "source": "Parallel Places"}
+    # Fallback keeps the Places section populated if Parallel is down/unset
+    return fetch_locations_google(city)
+
+
 # =============================================================================
 # Aggregation Functions
 # =============================================================================
@@ -511,148 +608,215 @@ def _extract_data_and_errors(fetch_result: dict, errors_list: list) -> list:
                 "type": fetch_result["error"].get("type", "error"),
                 "message": fetch_result["error"].get("message", "Unknown error")
             })
-        return fetch_result.get("data", [])
+        return fetch_result.get("data", []) or []
     # Backwards compat for functions that return raw lists
     return fetch_result if isinstance(fetch_result, list) else []
 
 
-@traceable(name="weekender_pipeline", run_type="chain")
-def run_all_agents(city: str, weekend: str = "next") -> dict:
-    """Run all data fetching in parallel, then aggregate."""
-    # Errors reported by tools that swallow exceptions (missing/expired keys, HTTP failures)
-    collected_errors = start_collection()
+def _in_range(items: list, start_date: str, end_date: str) -> list:
+    """Drop dated items outside the requested days (TM's UTC window can leak a day)."""
+    kept = []
+    for item in items or []:
+        d = (item or {}).get("date")
+        if isinstance(d, str) and re.match(r"^\d{4}-\d{2}-\d{2}$", d) and not (start_date <= d <= end_date):
+            continue
+        kept.append(item)
+    return kept
 
-    coords = get_coordinates(city)
-    start_date, end_date = get_weekend_dates(weekend)
 
-    # Handle geocoding failure
-    if coords is None:
-        lat, lon = None, None
-        geocode_failed = True
+CATEGORIES = ("concerts", "events", "dining", "locations")
+
+
+def resolve_search(city_input: str, weekend: str = "this",
+                   start_date: Optional[str] = None, end_date: Optional[str] = None,
+                   strict: bool = True) -> dict:
+    """Validate city + dates. Raises CityNotFound / ValueError with user-facing text."""
+    city, query = normalize_city(city_input)
+    coords = get_coordinates(city, query=query, strict=strict)
+    tz_name = city_timezone(coords)
+    if start_date or end_date:
+        if not (start_date and end_date):
+            raise ValueError("Custom dates need both a start and an end date.")
+        start_date, end_date = validate_custom_dates(start_date, end_date, tz_name)
     else:
-        lat, lon = coords
-        geocode_failed = False
+        start_date, end_date = get_weekend_dates(weekend, tz_name)
+    return {"city": city, "coords": coords, "start_date": start_date, "end_date": end_date}
 
-    results = {
-        "city": city,
-        "coordinates": (lat, lon) if coords else None,
-        "start_date": start_date,
-        "end_date": end_date,
-        "concerts": [],
-        "dining": [],
-        "events": [],
-        "locations": [],
-        "errors": []
-    }
 
-    # Add error if geocoding failed
-    if geocode_failed:
-        results["errors"].append({
-            "source": "Geocoding",
-            "type": "error",
-            "message": f"Could not find coordinates for '{city}'. Some results may be missing."
-        })
+@traceable(name="weekender_pipeline", run_type="chain")
+def run_pipeline(city: str, coords: Optional[tuple], start_date: str, end_date: str,
+                 emit: Callable[[dict], None]) -> None:
+    """Fetch everything in parallel and ``emit`` events as soon as each piece lands.
 
-    # Phase 1: Parallel data fetching
-    print("\n   Phase 1: Fetching data in parallel...")
+    Events:
+      {"type": "meta", city, start_date, end_date, coordinates}
+      {"type": "section", category, items, final}   final=False: raw source
+                                                     data shown while Claude
+                                                     merges in web results
+      {"type": "done", errors, timings_ms}
+    Every category gets exactly one final section.
+    """
+    collected_errors = start_collection()
+    errors: list = []
+    timings: Dict[str, int] = {}
+    t0 = time.time()
+    lat, lon = coords if coords else (None, None)
 
-    fetch_results = {}
+    emit({"type": "meta", "city": city, "start_date": start_date, "end_date": end_date,
+          "coordinates": [lat, lon] if coords else None})
+    if not coords:
+        errors.append({"source": "Geocoding", "type": "error",
+                       "message": f"Could not find coordinates for '{city}'. Some results may be missing."})
 
-    with ThreadPoolExecutor(max_workers=8) as executor:
-        futures = {}
+    data: Dict[str, list] = {}
+    finalized = set()
 
-        # Only fetch coordinate-dependent data if we have coordinates
-        if lat is not None and lon is not None:
-            futures[submit_with_context(executor, fetch_concerts, city, lat, lon, start_date, end_date)] = "concerts"
-            futures[submit_with_context(executor, fetch_events_ticketmaster, city, lat, lon, start_date, end_date)] = "events_tm"
+    def section(category, items, final):
+        if category in finalized:
+            return
+        if final:
+            finalized.add(category)
+        emit({"type": "section", "category": category, "items": items or [], "final": final})
+
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        pending = {}
+
+        def submit(name, fn, *args):
+            fut = submit_with_context(ex, fn, *args)
+            pending[fut] = (name, time.time())
+
+        if coords:
+            submit("concerts", fetch_concerts, city, lat, lon, start_date, end_date)
+            submit("events_tm", fetch_events_ticketmaster, city, lat, lon, start_date, end_date)
         else:
-            # Skip these if no coordinates
-            fetch_results["concerts"] = {"data": [], "error": {"type": "error", "message": "No coordinates available"}, "source": "Ticketmaster"}
-            fetch_results["events_tm"] = {"data": [], "error": {"type": "error", "message": "No coordinates available"}, "source": "Ticketmaster"}
+            data["concerts"], data["events_tm"] = [], []
+            section("concerts", [], True)
+        submit("events_web", fetch_events_web, city, start_date, end_date)
+        submit("neighborhoods", fetch_neighborhoods, city)
+        submit("locations_places", fetch_locations_places, city, coords)
+        submit("locations_web", fetch_locations_web, city)
 
-        # These don't need coordinates
-        futures[submit_with_context(executor, fetch_events_web, city, start_date, end_date)] = "events_web"
-        futures[submit_with_context(executor, fetch_neighborhoods, city)] = "neighborhoods"
-        futures[submit_with_context(executor, fetch_locations_google, city)] = "locations_google"
-        futures[submit_with_context(executor, fetch_locations_web, city)] = "locations_web"
+        aggregations_started = set()
 
-        for future in as_completed(futures):
-            name = futures[future]
-            try:
-                fetch_results[name] = future.result()
-            except Exception as e:
-                print(f"   Error in {name}: {e}")
-                fetch_results[name] = {"data": [], "error": {"type": "error", "message": str(e)}, "source": name}
+        while pending:
+            done, _ = wait(list(pending), return_when=FIRST_COMPLETED)
+            for fut in done:
+                name, started = pending.pop(fut)
+                timings[name] = int((time.time() - started) * 1000)
+                try:
+                    result = fut.result()
+                except Exception as e:
+                    print(f"   Error in {name}: {type(e).__name__}: {e}")
+                    result = {"data": [], "error": {"type": "error", "message": f"{type(e).__name__} in {name}"},
+                              "source": name}
 
-    # Fetch restaurants after neighborhoods (needs neighborhoods as input)
-    neighborhoods = fetch_results.get("neighborhoods", [])
+                if name.startswith("agg_"):
+                    category = name[4:]
+                    section(category, result if isinstance(result, list) else [], True)
+                    continue
+                if name == "neighborhoods":
+                    data["neighborhoods"] = result if isinstance(result, list) else []
+                    submit("restaurants_google", fetch_restaurants_google, city, data["neighborhoods"])
+                    submit("restaurants_web", fetch_restaurants_web, city, data["neighborhoods"])
+                    continue
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = {
-            submit_with_context(executor, fetch_restaurants_google, city, neighborhoods): "restaurants_google",
-            submit_with_context(executor, fetch_restaurants_web, city, neighborhoods): "restaurants_web",
-        }
+                items = _extract_data_and_errors(result, errors)
+                if name in ("concerts", "events_tm"):
+                    items = _in_range(items, start_date, end_date)
+                data[name] = items
 
-        for future in as_completed(futures):
-            name = futures[future]
-            try:
-                fetch_results[name] = future.result()
-            except Exception as e:
-                print(f"   Error in {name}: {e}")
-                fetch_results[name] = {"data": [], "error": {"type": "error", "message": str(e)}, "source": name}
+                # Show source data right away
+                if name == "concerts":
+                    section("concerts", items, True)  # Ticketmaster only, no aggregation
+                elif name == "events_tm":
+                    section("events", items, False)
+                elif name == "restaurants_google":
+                    section("dining", items, False)
+                elif name == "locations_places":
+                    section("locations", items, False)
 
-    # Extract data and collect errors
-    concerts_data = _extract_data_and_errors(fetch_results.get("concerts", {}), results["errors"])
-    events_tm_data = _extract_data_and_errors(fetch_results.get("events_tm", {}), results["errors"])
-    events_web_data = _extract_data_and_errors(fetch_results.get("events_web", {}), results["errors"])
-    restaurants_google_data = _extract_data_and_errors(fetch_results.get("restaurants_google", {}), results["errors"])
-    restaurants_web_data = _extract_data_and_errors(fetch_results.get("restaurants_web", {}), results["errors"])
-    locations_google_data = _extract_data_and_errors(fetch_results.get("locations_google", {}), results["errors"])
-    locations_web_data = _extract_data_and_errors(fetch_results.get("locations_web", {}), results["errors"])
+            # Start each aggregation once both of its inputs are in
+            plans = {
+                "events": ("events_tm", "events_web",
+                           lambda: (aggregate_events_data, data["events_tm"], data["events_web"], city, start_date, end_date)),
+                "dining": ("restaurants_google", "restaurants_web",
+                           lambda: (aggregate_restaurants_data, data["restaurants_google"], data["restaurants_web"],
+                                    city, data.get("neighborhoods", []))),
+                "locations": ("locations_places", "locations_web",
+                              lambda: (aggregate_locations_data, data["locations_places"], data["locations_web"], city)),
+            }
+            for category, (a, b, args) in plans.items():
+                if category in aggregations_started or a not in data or b not in data:
+                    continue
+                aggregations_started.add(category)
+                if not data[b]:
+                    # No web pages to merge: the source data is already final
+                    section(category, data[a], True)
+                    continue
+                fn, *fn_args = args()
+                submit(f"agg_{category}", fn, *fn_args)
 
-    # Phase 2: Aggregation
-    print("\n   Phase 2: Aggregating results...")
+    for category in CATEGORIES:  # safety net: every category ends final
+        if category not in finalized:
+            section(category, [], True)
 
-    # Concerts (no aggregation needed - already clean from Ticketmaster)
-    results["concerts"] = concerts_data
+    timings["total"] = int((time.time() - t0) * 1000)
+    emit({"type": "done", "errors": dedupe(errors + collected_errors), "timings_ms": timings})
 
-    # Events aggregation
-    try:
-        results["events"] = aggregate_events_data(
-            events_tm_data,
-            events_web_data,
-            city, start_date, end_date
-        )
-    except Exception as e:
-        results["errors"].append({"source": "Events Aggregation", "type": "error", "message": str(e)})
-        results["events"] = events_tm_data
 
-    # Dining aggregation
-    try:
-        results["dining"] = aggregate_restaurants_data(
-            restaurants_google_data,
-            restaurants_web_data,
-            city, neighborhoods
-        )
-    except Exception as e:
-        results["errors"].append({"source": "Dining Aggregation", "type": "error", "message": str(e)})
-        results["dining"] = restaurants_google_data
+def iter_search(city: str, coords: Optional[tuple], start_date: str, end_date: str):
+    """Run the pipeline on a worker thread and yield its events as they happen."""
+    events: "queue.Queue" = queue.Queue()
+    sentinel = object()
 
-    # Locations aggregation
-    try:
-        results["locations"] = aggregate_locations_data(
-            locations_google_data,
-            locations_web_data,
-            city
-        )
-    except Exception as e:
-        results["errors"].append({"source": "Locations Aggregation", "type": "error", "message": str(e)})
-        results["locations"] = locations_google_data
+    def worker():
+        try:
+            run_pipeline(city, coords, start_date, end_date, events.put)
+        except Exception as e:
+            print(f"   Pipeline error: {type(e).__name__}: {e}")
+            events.put({"type": "done", "errors": [{"source": "Weekender", "type": "error",
+                                                    "message": f"{type(e).__name__} during search"}],
+                        "timings_ms": {}})
+        finally:
+            events.put(sentinel)
 
-    # Merge errors that tools recorded instead of raising (e.g. PARALLEL_API_KEY missing)
-    results["errors"] = dedupe(results["errors"] + collected_errors)
+    threading.Thread(target=worker, name=f"search-{city}", daemon=True).start()
+    while True:
+        event = events.get()
+        if event is sentinel:
+            return
+        yield event
 
+
+def collect(events) -> dict:
+    """Fold a pipeline event stream into the classic /search response dict."""
+    results = {"city": None, "coordinates": None, "start_date": None, "end_date": None,
+               "concerts": [], "dining": [], "events": [], "locations": [], "errors": [],
+               "timings_ms": {}}
+    for event in events:
+        kind = event.get("type")
+        if kind == "meta":
+            results.update(city=event["city"], start_date=event["start_date"], end_date=event["end_date"],
+                           coordinates=tuple(event["coordinates"]) if event.get("coordinates") else None)
+        elif kind == "section":
+            results[event["category"]] = event["items"]
+        elif kind == "done":
+            results["errors"] = event.get("errors", [])
+            results["timings_ms"] = event.get("timings_ms", {})
     return results
+
+
+def run_all_agents(city: str, weekend: str = "next",
+                   start_date: Optional[str] = None, end_date: Optional[str] = None) -> dict:
+    """Blocking search: validate (leniently), run, and return everything at once."""
+    try:
+        resolved = resolve_search(city, weekend, start_date, end_date, strict=False)
+    except CityNotFound:
+        resolved = {"city": city, "coords": None, "start_date": None, "end_date": None}
+        resolved["start_date"], resolved["end_date"] = get_weekend_dates(weekend)
+    events = []
+    run_pipeline(resolved["city"], resolved["coords"], resolved["start_date"], resolved["end_date"], events.append)
+    return collect(events)
 
 
 # =============================================================================

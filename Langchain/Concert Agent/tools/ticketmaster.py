@@ -7,7 +7,7 @@ Uses @tool decorator for LangSmith tracing.
 """
 
 import requests
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Optional
 from pydantic import BaseModel, Field
 from langchain_core.tools import tool
 from langsmith import traceable
@@ -113,7 +113,8 @@ def search_ticketmaster(
                 "price_range": _extract_price_range(event.get("priceRanges", [])),
                 "url": event.get("url"),
                 "source": "ticketmaster",
-                "genre": _extract_genre(event.get("classifications", []))
+                "genre": _extract_genre(event.get("classifications", [])),
+                **_venue_coords(venue_info),
             })
 
         return formatted
@@ -124,6 +125,15 @@ def search_ticketmaster(
         status = getattr(getattr(e, "response", None), "status_code", None)
         print(f"Ticketmaster API error: {type(e).__name__} (HTTP {status})")
         return []
+
+
+def _venue_coords(venue: Dict) -> Dict[str, Any]:
+    """Venue lat/lng (Ticketmaster sends strings) for the map view."""
+    loc = venue.get("location") or {}
+    try:
+        return {"lat": float(loc["latitude"]), "lng": float(loc["longitude"])}
+    except (KeyError, TypeError, ValueError):
+        return {"lat": None, "lng": None}
 
 
 def _format_location(venue: Dict) -> str:

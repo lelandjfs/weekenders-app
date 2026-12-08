@@ -64,6 +64,8 @@ def setup_langsmith(
 
 # Fields to request from Google Places API
 GOOGLE_PLACES_FIELDS = [
+    "places.id",
+    "places.location",
     "places.displayName",
     "places.formattedAddress",
     "places.rating",

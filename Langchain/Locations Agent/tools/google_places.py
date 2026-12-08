@@ -37,6 +37,13 @@ except ImportError:  # tool used standalone, outside the Weekender API
 
     def record_request_exception(*args, **kwargs):
         pass
+try:
+    from quota import google_budget
+except ImportError:
+    class _NoBudget:
+        def try_consume(self, n=1):
+            return True
+    google_budget = _NoBudget()
 
 
 class GooglePlacesAttractionsInput(BaseModel):
@@ -76,21 +83,18 @@ def search_google_places_attractions(
     types_to_search = attraction_types if attraction_types else ATTRACTION_TYPES
 
     # Group into logical search queries for efficiency
+    # Cost: each query is one billed Text Search call. 3 broad queries x 20
+    # results cover what the old 8 x 10 did (they overlapped heavily).
     search_queries = [
+        f"top tourist attractions and landmarks in {city}",
         f"museums and art galleries in {city}",
-        f"parks and gardens in {city}",
-        f"tourist attractions in {city}",
-        f"landmarks in {city}",
-        f"hidden gems in {city}",
-        f"unique places to visit in {city}",
-        f"popular attractions in {city}",
-        f"outdoor activities in {city}",
+        f"parks, gardens and outdoor activities in {city}",
     ]
 
     print(f"   → Searching Google Places ({len(search_queries)} queries)...")
 
     for query in search_queries:
-        results = _search_places_text(query, MAX_RESULTS_PER_TYPE, coords)
+        results = _search_places_text(query, 20, coords)
 
         for place in results:
             # Get place ID for deduplication
@@ -120,6 +124,10 @@ def _search_places_text(
 ) -> List[Dict]:
     """Execute a text search query against Google Places API."""
     url = "https://places.googleapis.com/v1/places:searchText"
+    if GOOGLE_PLACES_KEY and not google_budget.try_consume(1):
+        record_error("Google Places", "rate_limit",
+                     "Daily Google Places budget reached (GOOGLE_DAILY_CALL_CAP); skipped")
+        return []
     if not GOOGLE_PLACES_KEY:
         record_error("Google Places", "config", "GOOGLE_PLACES_KEY is not configured")
         return []
@@ -176,21 +184,16 @@ def _format_attraction(place: Dict, city: str) -> Dict[str, Any]:
     open_now = hours.get("openNow")
     weekday_text = hours.get("weekdayDescriptions", [])
 
-    # Get editorial summary if available
+    # editorialSummary is deliberately not requested (it bumps every call to
+    # the $40/1k Atmosphere tier); keep reading it if a field mask adds it back.
     summary = place.get("editorialSummary", {})
     description = summary.get("text") if summary else None
+    location = place.get("location") or {}
 
     # Categorize the attraction
     types = place.get("types", [])
     primary_type = place.get("primaryType")
     category = _categorize_attraction(types, primary_type)
-
-    # Get first photo URL if available
-    photos = place.get("photos", [])
-    photo_url = None
-    if photos:
-        # Google Places photo reference - would need additional API call to get actual URL
-        photo_url = f"https://places.googleapis.com/v1/{photos[0].get('name')}/media"
 
     return {
         "name": name,
@@ -205,7 +208,8 @@ def _format_attraction(place: Dict, city: str) -> Dict[str, Any]:
         "google_maps_url": place.get("googleMapsUri"),
         "open_now": open_now,
         "hours": weekday_text[:3] if weekday_text else None,  # First 3 days
-        "photo_url": photo_url,
+        "lat": location.get("latitude"),
+        "lng": location.get("longitude"),
         "source": "google_places"
     }
 
