@@ -279,7 +279,8 @@ def _stub_fetchers(monkeypatch, web=True):
     monkeypatch.setattr(runner, "fetch_restaurants_web", lambda *a: {"data": ["page"] if web else [], "error": None, "source": "Web Search"})
     monkeypatch.setattr(runner, "fetch_locations_places", lambda *a: {"data": [{"name": "P"}], "error": None, "source": "Parallel Places"})
     monkeypatch.setattr(runner, "fetch_locations_web", lambda *a: {"data": ["page"] if web else [], "error": {"type": "auth", "message": "HTTP 401"} if not web else None, "source": "Web Search"})
-    monkeypatch.setattr(runner, "aggregate_events_data", lambda tm, web, *a: tm + [{"name": "Web event"}])
+    monkeypatch.setattr(runner, "extract_events_web_data", lambda web, *a: [{"name": "Web event"}])
+    monkeypatch.setattr(runner, "merge_events_data", lambda tm, web: tm + web)
     monkeypatch.setattr(runner, "aggregate_restaurants_data", lambda g, w, *a: g + [{"name": "Web R"}])
     monkeypatch.setattr(runner, "aggregate_locations_data", lambda g, w, *a: g + [{"name": "Web P"}])
 
