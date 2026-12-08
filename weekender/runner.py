@@ -284,10 +284,12 @@ def _import_tools():
     for mod in list(sys.modules.keys()):
         if mod.startswith('tools') or mod == 'config':
             del sys.modules[mod]
-    from tools import search_ticketmaster_events, search_web_events, aggregate_events
+    from tools import search_ticketmaster_events, search_web_events, aggregate_events, extract_web_events, merge_events
     tools['search_ticketmaster_events'] = search_ticketmaster_events
     tools['search_web_events'] = search_web_events
     tools['aggregate_events'] = aggregate_events
+    tools['extract_web_events'] = extract_web_events
+    tools['merge_events'] = merge_events
 
     # Locations tools
     sys.path = [p for p in original_path if 'weekender' not in p]
@@ -554,6 +556,31 @@ def aggregate_events_data(tm_results: list, web_results: list, city: str, start_
         return tm_results or []
 
 
+def extract_events_web_data(web_results: list, city: str, start_date: str, end_date: str) -> list:
+    """Claude extraction of the web event pages (runs alongside Ticketmaster)."""
+    try:
+        return TOOLS['extract_web_events'](web_results or [], city, start_date, end_date)
+    except Exception as e:
+        print(f"   [Events] Web extraction error: {e}")
+        record_error("Events aggregation", "error", f"{type(e).__name__} while extracting web events")
+        return []
+
+
+def merge_events_data(tm_results: list, web_events: list) -> list:
+    """Combine Ticketmaster events with already-extracted web events (dedupe + sort)."""
+    all_events = []
+    for e in tm_results or []:
+        e["source"] = "ticketmaster"
+        all_events.append(e)
+    all_events.extend(web_events or [])
+    try:
+        return TOOLS['merge_events'](all_events)
+    except Exception as e:
+        print(f"   [Events] Merge error: {e}")
+        record_error("Events aggregation", "error", f"{type(e).__name__} while merging events")
+        return all_events
+
+
 @traceable(name="aggregate_dining", run_type="chain", metadata={"category": "dining"})
 def aggregate_restaurants_data(google_results: list, web_results: list, city: str, neighborhoods: list) -> list:
     """Aggregate restaurants using the tool."""
@@ -714,6 +741,9 @@ def run_pipeline(city: str, coords: Optional[tuple], start_date: str, end_date: 
                     category = name[4:]
                     section(category, result if isinstance(result, list) else [], True)
                     continue
+                if name == "extract_events_web":
+                    data["events_web_extracted"] = _in_range(result if isinstance(result, list) else [], start_date, end_date)
+                    continue
                 if name == "neighborhoods":
                     data["neighborhoods"] = result if isinstance(result, list) else []
                     submit("restaurants_google", fetch_restaurants_google, city, data["neighborhoods"])
@@ -735,10 +765,22 @@ def run_pipeline(city: str, coords: Optional[tuple], start_date: str, end_date: 
                 elif name == "locations_places":
                     section("locations", items, False)
 
+            # Events: extract the web pages with Claude as soon as they arrive,
+            # in parallel with Ticketmaster, then merge the two (no Claude call).
+            if ("extract_events_web" not in aggregations_started and "events_web" in data
+                    and "events" not in aggregations_started):
+                aggregations_started.add("extract_events_web")
+                if data["events_web"]:
+                    submit("extract_events_web", extract_events_web_data, data["events_web"], city, start_date, end_date)
+                else:
+                    data["events_web_extracted"] = []
+            if ("events" not in aggregations_started and "events_tm" in data
+                    and "events_web_extracted" in data):
+                aggregations_started.add("events")
+                submit("agg_events", merge_events_data, data["events_tm"], data["events_web_extracted"])
+
             # Start each aggregation once both of its inputs are in
             plans = {
-                "events": ("events_tm", "events_web",
-                           lambda: (aggregate_events_data, data["events_tm"], data["events_web"], city, start_date, end_date)),
                 "dining": ("restaurants_google", "restaurants_web",
                            lambda: (aggregate_restaurants_data, data["restaurants_google"], data["restaurants_web"],
                                     city, data.get("neighborhoods", []))),

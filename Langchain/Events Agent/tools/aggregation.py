@@ -7,23 +7,18 @@ Uses Claude Haiku to parse web pages and combine with Ticketmaster data.
 
 Optimized with:
 - Pre-filtering to extract only event-relevant content
-- Batch processing for parallel LLM calls
+- One Claude call per page chunk, all in parallel (weekender/extraction.py)
 """
 
-import json
 import re
 from typing import List, Dict, Any
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pydantic import BaseModel, Field
 from langchain_core.tools import tool
-from langchain_anthropic import ChatAnthropic
-from langchain_core.prompts import ChatPromptTemplate
 from langsmith import traceable
 
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import ANTHROPIC_API_KEY
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender"))
 try:
@@ -34,7 +29,8 @@ except ImportError:  # tool used standalone, outside the Weekender API
 
 # Import content filter
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender"))
-from content_filter import filter_content, batch_pages
+from content_filter import filter_content
+from extraction import extract_pages
 
 
 class AggregationInput(BaseModel):
@@ -90,7 +86,21 @@ def aggregate_events(
         all_events.extend(web_events)
         print(f"   -> Added {len(web_events)} events from web sources")
 
-    # Deduplicate
+    return merge_events(all_events)
+
+
+def extract_web_events(web_page_contents: List[str], city: str, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+    """Claude extraction of web event pages only (no Ticketmaster), so it can run
+    while Ticketmaster is still being fetched. Combine with merge_events()."""
+    if not web_page_contents:
+        return []
+    web_events = _parse_web_pages_batched(web_page_contents, city, start_date, end_date)
+    print(f"   -> Added {len(web_events)} events from web sources")
+    return web_events
+
+
+def merge_events(all_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Dedupe Ticketmaster + web events and sort by date, then name (no Claude call)."""
     unique_events = _deduplicate(all_events)
     print(f"   -> After deduplication: {len(unique_events)} unique events")
 
@@ -106,127 +116,20 @@ def _parse_web_pages_batched(
     web_pages: List[str],
     city: str,
     start_date: str,
-    end_date: str,
-    batch_size: int = 3,
-    max_workers: int = 3
+    end_date: str
 ) -> List[Dict[str, Any]]:
-    """Parse web pages in batches with parallel processing."""
+    """Extract web picks with Claude: one page per call, all in parallel, JSON Lines output.
 
-    # Step 1: Pre-filter content to reduce context
-    print(f"   -> Pre-filtering {len(web_pages)} pages...")
+    See weekender/extraction.py (fast, and a cut-off response only loses its last line).
+    """
     filtered_pages = []
     for page in web_pages:
         filtered = filter_content(page, 'events', max_lines=100)
         if filtered.strip():
             filtered_pages.append(filtered)
-
-    print(f"   -> After filtering: {len(filtered_pages)} pages with relevant content")
-
     if not filtered_pages:
         return []
-
-    # Step 2: Batch pages
-    batches = batch_pages(filtered_pages, batch_size)
-    print(f"   -> Processing {len(batches)} batches in parallel...")
-
-    # Step 3: Process batches in parallel
-    all_results = []
-
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {
-            executor.submit(_parse_batch, batch, city, start_date, end_date): i
-            for i, batch in enumerate(batches)
-        }
-
-        for future in as_completed(futures):
-            batch_idx = futures[future]
-            try:
-                results = future.result()
-                all_results.extend(results)
-            except Exception as e:
-                print(f"   Warning: Batch {batch_idx} failed: {e}")
-
-    return all_results
-
-
-def _parse_batch(pages: List[str], city: str, start_date: str, end_date: str) -> List[Dict[str, Any]]:
-    """Parse a batch of pages with Claude Haiku."""
-    llm = ChatAnthropic(
-        model=os.getenv("ANTHROPIC_HAIKU_MODEL", "claude-haiku-4-5-20251001"),
-        anthropic_api_key=ANTHROPIC_API_KEY,
-        temperature=0,
-        max_tokens=4000
-    )
-
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", """You are an event extraction engine. Extract event information from the web content provided.
-
-Rules:
-1. Extract EVERY event mentioned
-2. For each event, extract:
-   - name: event name (REQUIRED)
-   - venue: venue name or null
-   - date: date in YYYY-MM-DD format or null
-   - time: time in HH:MM format or null
-   - location: city/address or null
-   - category: type of event (Sports, Arts, Family, Festival, Comedy, etc.) or null
-   - description: brief description (1-2 sentences) or null
-   - price_range: ticket price range or null
-   - url: event URL or null
-   - source: which source mentioned this (eventbrite, timeout, or web)
-
-3. If a field is missing, set it to null - DO NOT guess
-4. Focus on events in {city} between {start_date} and {end_date}
-5. Skip events that are clearly concerts/music performances (those go to Concert Agent)
-6. Skip events clearly outside the date range
-
-OUTPUT FORMAT - Return ONLY valid JSON:
-{{
-  "events": [
-    {{"name": "...", "venue": null, "date": null, "time": null, "location": null, "category": null, "description": null, "price_range": null, "url": null, "source": "eventbrite"}}
-  ]
-}}"""),
-        ("human", """Parse this content and extract all events in {city} between {start_date} and {end_date}:
-
-{web_pages}
-
-Return events as JSON.""")
-    ])
-
-    chain = prompt | llm
-
-    try:
-        response = chain.invoke({
-            "web_pages": "\n\n---\n\n".join(pages),
-            "city": city,
-            "start_date": start_date,
-            "end_date": end_date
-        })
-
-        content = response.content.strip()
-
-        # Remove markdown code blocks if present
-        if content.startswith("```"):
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
-
-        # Find JSON block
-        json_start = content.find("{")
-        if json_start > 0:
-            content = content[json_start:]
-        json_end = content.rfind("}")
-        if json_end > 0:
-            content = content[:json_end + 1]
-
-        data = json.loads(content)
-        return data.get("events", [])
-
-    except Exception as e:
-        record_request_exception("Anthropic (Claude)", e)
-        print(f"   Warning: Parse error: {e}")
-        return []
+    return extract_pages("events", filtered_pages, city, start_date, end_date)
 
 
 def _deduplicate(events: List[Dict]) -> List[Dict]:
@@ -249,7 +152,43 @@ def _deduplicate(events: List[Dict]) -> List[Dict]:
             # Merge data if we have more info
             _merge_event_data(seen[key], e)
 
-    return unique
+    return _merge_same_day_variants(unique)
+
+
+def _venue_words(venue) -> set:
+    words = re.sub(r"[^\w\s]", " ", str(venue or "").lower()).split()
+    return {w for w in words if w not in ("the", "at", "of", "and")}
+
+
+def _merge_same_day_variants(events: List[Dict]) -> List[Dict]:
+    """Merge same-name, same-date events whose venues are missing or compatible.
+
+    Web pages describe the same event with slightly different venue strings
+    ("Cherry Creek North" vs "Cherry Creek North (district-wide)"), or leave the
+    venue out. Different venues on the same day (e.g. two ice rinks) stay separate.
+    """
+    kept: List[Dict] = []
+    index: Dict[tuple, List[Dict]] = {}
+    for e in events:
+        name = " ".join(re.sub(r"[^\w\s]", " ", (e.get("name") or "").lower()).split())
+        date = e.get("date") or ""
+        group = index.setdefault((name, date), [])
+        mine = _venue_words(e.get("venue"))
+        target = None
+        for other in group:
+            theirs = _venue_words(other.get("venue"))
+            if not mine or not theirs or mine <= theirs or theirs <= mine:
+                target = other
+                break
+        if target is None:
+            group.append(e)
+            kept.append(e)
+        else:
+            _merge_event_data(target, e)
+            # Keep the more specific venue text
+            if len(str(e.get("venue") or "")) > len(str(target.get("venue") or "")):
+                target["venue"] = e["venue"]
+    return kept
 
 
 def _normalize_key(name: str, venue: str, date: str) -> str:

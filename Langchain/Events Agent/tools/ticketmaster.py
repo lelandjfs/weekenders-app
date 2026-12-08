@@ -7,6 +7,7 @@ Covers: Sports, Arts & Theatre, Family, Film, Comedy, etc.
 """
 
 import requests
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, List, Dict, Optional
 from pydantic import BaseModel, Field
 from langchain_core.tools import tool
@@ -25,13 +26,16 @@ from config import (
 _WEEKENDER_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender")
 sys.path.append(_WEEKENDER_DIR)
 try:
-    from diagnostics import record_error, record_request_exception
+    from diagnostics import record_error, record_request_exception, submit_with_context
 except ImportError:  # tool used standalone, outside the Weekender API
     def record_error(*args, **kwargs):
         pass
 
     def record_request_exception(*args, **kwargs):
         pass
+
+    def submit_with_context(executor, fn, *args, **kwargs):
+        return executor.submit(fn, *args, **kwargs)
 
 
 class TicketmasterEventsInput(BaseModel):
@@ -84,11 +88,17 @@ def search_ticketmaster_events(
         ("Family", "KZFzniwnSyZfZ7v7n1"),
     ]
 
-    for class_name, class_id in classifications:
-        events = _search_classification(
-            latitude, longitude, radius_miles,
-            start_date, end_date, class_id, class_name
-        )
+    # The three classification searches are independent; run them together so
+    # this step takes as long as the slowest one instead of the sum.
+    with ThreadPoolExecutor(max_workers=len(classifications)) as pool:
+        futures = [
+            submit_with_context(pool, _search_classification, latitude, longitude, radius_miles,
+                                start_date, end_date, class_id, class_name)
+            for class_name, class_id in classifications
+        ]
+        per_class = [f.result() for f in futures]
+
+    for events in per_class:
 
         for event in events:
             event_key = f"{event['name']}_{event['venue']}_{event['date']}"

@@ -7,23 +7,18 @@ Uses Claude Haiku to parse web pages and combine with Google Places data.
 
 Optimized with:
 - Pre-filtering to extract only location-relevant content
-- Batch processing for parallel LLM calls
+- One Claude call per page chunk, all in parallel (weekender/extraction.py)
 """
 
-import json
 import re
 from typing import List, Dict, Any
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pydantic import BaseModel, Field
 from langchain_core.tools import tool
-from langchain_anthropic import ChatAnthropic
-from langchain_core.prompts import ChatPromptTemplate
 from langsmith import traceable
 
 import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config import ANTHROPIC_API_KEY
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender"))
 try:
@@ -34,7 +29,8 @@ except ImportError:  # tool used standalone, outside the Weekender API
 
 # Import content filter
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender"))
-from content_filter import filter_content, batch_pages
+from content_filter import filter_content
+from extraction import extract_pages
 
 
 class AggregationInput(BaseModel):
@@ -109,136 +105,20 @@ def _score(loc: Dict[str, Any]) -> float:
 
 def _parse_web_pages_batched(
     web_pages: List[str],
-    city: str,
-    batch_size: int = 3,
-    max_workers: int = 3
+    city: str
 ) -> List[Dict[str, Any]]:
-    """Parse web pages in batches with parallel processing."""
+    """Extract web picks with Claude: one page per call, all in parallel, JSON Lines output.
 
-    # Step 1: Pre-filter content to reduce context
-    print(f"   -> Pre-filtering {len(web_pages)} pages...")
+    See weekender/extraction.py (fast, and a cut-off response only loses its last line).
+    """
     filtered_pages = []
     for page in web_pages:
         filtered = filter_content(page, 'locations', max_lines=100)
         if filtered.strip():
             filtered_pages.append(filtered)
-
-    print(f"   -> After filtering: {len(filtered_pages)} pages with relevant content")
-
     if not filtered_pages:
         return []
-
-    # Step 2: Batch pages
-    batches = batch_pages(filtered_pages, batch_size)
-    print(f"   -> Processing {len(batches)} batches in parallel...")
-
-    # Step 3: Process batches in parallel
-    all_results = []
-
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {
-            executor.submit(_parse_batch, batch, city): i
-            for i, batch in enumerate(batches)
-        }
-
-        for future in as_completed(futures):
-            batch_idx = futures[future]
-            try:
-                results = future.result()
-                all_results.extend(results)
-            except Exception as e:
-                print(f"   Warning: Batch {batch_idx} failed: {e}")
-
-    return all_results
-
-
-def _parse_batch(pages: List[str], city: str) -> List[Dict[str, Any]]:
-    """Parse a batch of pages with Claude Haiku."""
-    llm = ChatAnthropic(
-        model=os.getenv("ANTHROPIC_HAIKU_MODEL", "claude-haiku-4-5-20251001"),
-        anthropic_api_key=ANTHROPIC_API_KEY,
-        temperature=0,
-        max_tokens=4000
-    )
-
-    prompt = ChatPromptTemplate.from_messages([
-        ("system", """You are a location extraction engine focused on finding hidden gems and authentic local spots.
-
-Extract location/attraction information from the web page content provided.
-
-PRIORITY: Focus on unique, interesting places that locals love - NOT generic tourist traps.
-
-Rules:
-1. Extract EVERY specific place/location mentioned (museums, parks, viewpoints, neighborhoods, shops, etc.)
-2. For each location, extract:
-   - name: place name (REQUIRED)
-   - address: full address or null
-   - neighborhood: neighborhood/area name or null
-   - category: type (Museums & Art, Nature & Parks, Hidden Gems, Landmarks, Food & Drink, Shopping, Neighborhoods, Activities)
-   - description: why it's special/recommended (1-2 sentences) or null
-   - rating: if mentioned, or null
-   - price: admission cost if mentioned (e.g., "Free", "$15", "$10-20") or null
-   - website: URL or null
-   - source: which source this came from (reddit, atlas_obscura, timeout, conde_nast, travel_leisure, web)
-   - local_tip: any insider tips mentioned or null
-
-3. PRIORITIZE places described as:
-   - "hidden gem", "underrated", "locals only", "off the beaten path"
-   - "best kept secret", "must visit", "don't miss"
-   - Specific neighborhoods or areas to explore
-
-4. SKIP places that are:
-   - Generic chain stores/restaurants
-   - Obvious tourist traps mentioned negatively
-   - Places without enough detail to be useful
-
-5. Focus on {city} locations only
-
-OUTPUT FORMAT - Return ONLY valid JSON:
-{{
-  "locations": [
-    {{"name": "...", "address": null, "neighborhood": null, "category": "Hidden Gems", "description": "...", "rating": null, "price": null, "website": null, "source": "reddit", "local_tip": null}}
-  ]
-}}"""),
-        ("human", """Parse this content and extract all interesting locations in {city}:
-
-{web_pages}
-
-Return locations as JSON. Focus on hidden gems and local favorites.""")
-    ])
-
-    chain = prompt | llm
-
-    try:
-        response = chain.invoke({
-            "web_pages": "\n\n---\n\n".join(pages),
-            "city": city
-        })
-
-        content = response.content.strip()
-
-        # Remove markdown code blocks if present
-        if content.startswith("```"):
-            content = content.split("```")[1]
-            if content.startswith("json"):
-                content = content[4:]
-            content = content.strip()
-
-        # Find JSON block
-        json_start = content.find("{")
-        if json_start > 0:
-            content = content[json_start:]
-        json_end = content.rfind("}")
-        if json_end > 0:
-            content = content[:json_end + 1]
-
-        data = json.loads(content)
-        return data.get("locations", [])
-
-    except Exception as e:
-        record_request_exception("Anthropic (Claude)", e)
-        print(f"   Warning: Parse error: {e}")
-        return []
+    return extract_pages("locations", filtered_pages, city)
 
 
 def _deduplicate(locations: List[Dict]) -> List[Dict]:
@@ -260,7 +140,41 @@ def _deduplicate(locations: List[Dict]) -> List[Dict]:
             # Merge data if we have more info
             _merge_location_data(seen[key], loc)
 
-    return unique
+    return _merge_addressless_duplicates(unique)
+
+
+def _merge_addressless_duplicates(locations: List[Dict]) -> List[Dict]:
+    """Merge records with the same name when at least one has no address.
+
+    Web picks extracted by Claude usually carry no address, so the name+address
+    key above can't match them to the Parallel Places record of the same place.
+    Two records that both have (different) addresses stay separate.
+    """
+    by_name: Dict[str, List[Dict]] = {}
+    kept = []
+    for loc in locations:
+        name_key = _normalize_key((loc.get("name") or "").lower().strip(), "").rstrip("_")
+        group = by_name.setdefault(name_key, [])
+        target = None
+        if name_key:
+            for other in group:
+                if not loc.get("address") or not other.get("address"):
+                    target = other
+                    break
+        if target is None:
+            group.append(loc)
+            kept.append(loc)
+            continue
+        if target.get("address") or not loc.get("address"):
+            _merge_location_data(target, loc)
+        else:
+            # the new record has the address: keep it as the base
+            merged = dict(loc)
+            _merge_location_data(merged, target)
+            idx = kept.index(target)
+            kept[idx] = merged
+            group[group.index(target)] = merged
+    return kept
 
 
 def _normalize_key(name: str, address: str) -> str:
