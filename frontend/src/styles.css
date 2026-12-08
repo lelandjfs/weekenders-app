@@ -82,15 +82,17 @@ input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(1); opaci
 .results-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: #222; border: 1px solid rgba(255, 255, 255, 0.12); color: var(--fg); padding: 12px 20px; border-radius: 12px; font-size: 14px; z-index: 2000; animation: fadeIn 0.2s ease; }
 
-/* ---------- weather */
-.weather { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 24px; }
-.weather-day { display: flex; align-items: center; gap: 12px; padding: 14px 18px; background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 12px; }
-.weather-day .icon { font-size: 24px; }
-.weather-day .day { font-size: 13px; font-weight: 600; }
-.weather-day .desc { font-size: 12px; color: var(--faint); }
-.weather-day .temps { margin-left: auto; text-align: right; font-size: 14px; font-weight: 600; }
-.weather-day .low { font-size: 12px; color: var(--faint); font-weight: 400; }
-.weather-day .wind { font-size: 11px; color: #93C5FD; }
+/* ---------- weather (compact strip) */
+.weather { display: flex; margin-bottom: 20px; background: rgba(255, 255, 255, 0.03); border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.06); overflow: hidden; }
+.weather-day { flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 8px; border-right: 1px solid rgba(255, 255, 255, 0.06); }
+.weather-day:last-child { border-right: none; }
+.weather-day .when { text-align: center; min-width: 36px; }
+.weather-day .day { font-size: 12px; font-weight: 600; }
+.weather-day .date { font-size: 10px; color: var(--faint); }
+.weather-day .icon { font-size: 20px; }
+.weather-day .temps { font-size: 13px; white-space: nowrap; }
+.weather-day .high { font-weight: 600; }
+.weather-day .low { color: var(--faint); margin-left: 4px; }
 .notice { margin-bottom: 24px; padding: 12px 20px; background: rgba(255, 255, 255, 0.02); border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.04); color: var(--faint); font-size: 13px; text-align: center; }
 .warn { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 24px; padding: 14px 20px; background: rgba(251, 191, 36, 0.06); border: 1px solid rgba(251, 191, 36, 0.2); border-radius: 12px; }
 .warn .title { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
@@ -178,8 +180,9 @@ input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(1); opaci
   .city-input { padding: 16px 18px; font-size: 16px; } /* 16px stops iOS zoom */
   .results-head h1 { font-size: 30px; }
   .results-head { align-items: flex-start; }
-  .weather { display: flex; overflow-x: auto; scrollbar-width: none; }
-  .weather-day { min-width: 150px; }
+  .weather-day { gap: 6px; padding: 8px 4px; }
+  .weather-day .icon { font-size: 17px; }
+  .weather-day .temps { font-size: 12px; }
   .filters { flex-wrap: nowrap; overflow-x: auto; margin-bottom: 24px; padding-bottom: 4px; }
   .grid { grid-template-columns: 1fr; gap: 12px; }
   .card { padding: 18px; }

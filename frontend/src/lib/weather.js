@@ -38,7 +38,7 @@ export async function fetchWeather(lat, lon, startDate, endDate) {
   if (daysOut > 14) return 'unavailable';
   try {
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}`
-      + '&daily=weather_code,temperature_2m_max,temperature_2m_min,wind_speed_10m_max'
+      + '&daily=weather_code,temperature_2m_max,temperature_2m_min'
       + `&temperature_unit=fahrenheit&timezone=auto&start_date=${startDate}&end_date=${endDate}`;
     const res = await fetch(url);
     const data = await res.json();
@@ -49,7 +49,6 @@ export async function fetchWeather(lat, lon, startDate, endDate) {
       weatherCode: data.daily.weather_code[i],
       high: Math.round(data.daily.temperature_2m_max[i]),
       low: Math.round(data.daily.temperature_2m_min[i]),
-      wind: Math.round(data.daily.wind_speed_10m_max[i]),
     }));
   } catch {
     return 'unavailable';
