@@ -23,6 +23,10 @@ export default function ResultsView({
   const counts = Object.fromEntries(CATEGORIES.map((c) => [c, results[c].length]));
   const total = CATEGORIES.reduce((n, c) => n + counts[c], 0);
   const anyLoading = CATEGORIES.some((c) => status[c] === 'loading');
+  // Sections with source data but web picks still being merged are "partial".
+  // The header must not show a final count until every section is final and the
+  // stream has ended.
+  const stillSearching = !done || CATEGORIES.some((c) => status[c] !== 'final');
 
   const visible = activeCategory === 'all' ? ['concerts', 'dining', 'events', 'locations'] : [activeCategory];
   const groups = visible.map((category) => {
@@ -41,7 +45,12 @@ export default function ResultsView({
           <p className="meta">
             {formatRange(results.start_date, results.end_date)}
             {' • '}
-            {anyLoading ? 'Searching…' : `${total} results`}
+            {stillSearching ? (
+              <span className="searching" role="status">
+                <span className="spinner tiny" aria-hidden="true" />
+                {total > 0 ? `Searching… ${total} so far` : 'Searching…'}
+              </span>
+            ) : `${total} results`}
           </p>
         </div>
         <div className="results-actions">

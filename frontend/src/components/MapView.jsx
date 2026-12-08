@@ -35,6 +35,19 @@ export default function MapView({ groups, center }) {
 
   return (
     <>
+      <div className="map-legend">
+        {groups.map(({ category, items }) => (
+          <span key={category}>
+            <span className="dot" style={{ background: MAP_COLORS[category] }} />
+            {LABELS[category]} ({items.filter(hasCoords).length})
+          </span>
+        ))}
+        {missing > 0 && (
+          <span className="map-note">
+            {missing} more {missing === 1 ? 'result has' : 'results have'} no map location. See the List view.
+          </span>
+        )}
+      </div>
       <div className="map-wrap">
         <MapContainer center={start} zoom={center ? 11 : 4} scrollWheelZoom>
           <TileLayer
@@ -63,15 +76,6 @@ export default function MapView({ groups, center }) {
             </CircleMarker>
           ))}
         </MapContainer>
-      </div>
-      <div className="map-legend">
-        {groups.map(({ category, items }) => (
-          <span key={category}>
-            <span className="dot" style={{ background: MAP_COLORS[category] }} />
-            {LABELS[category]} ({items.filter(hasCoords).length})
-          </span>
-        ))}
-        {missing > 0 && <span>{missing} without a map location (from articles) are in the list view</span>}
       </div>
     </>
   );

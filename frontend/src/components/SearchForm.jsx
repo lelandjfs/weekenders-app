@@ -20,7 +20,7 @@ export default function SearchForm({
         ) : 'Search Weekend'}
       </button>
       {error && <p className="form-error" role="alert">{error}</p>}
-      <p className="sources-note">Sources: Ticketmaster • Google Places • Parallel • Eater • The Infatuation • Reddit • Atlas Obscura</p>
+      <p className="sources-note">Sources: Ticketmaster • Google Places • Parallel • Claude</p>
     </div>
   );
 }

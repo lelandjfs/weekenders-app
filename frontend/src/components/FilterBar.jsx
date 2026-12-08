@@ -1,3 +1,4 @@
+import ScrollFade from './ScrollFade';
 import { hasActiveFilters, toggle } from '../lib/filters';
 
 function Pills({ values, selected, onToggle, render = (v) => v }) {
@@ -55,7 +56,7 @@ export default function FilterBar({ category, options, filters, onChange, onClea
   }
 
   return (
-    <div className="filters" role="group" aria-label="Filters">
+    <ScrollFade className="filters" role="group" aria-label="Filters">
       {content}
       {hasActiveFilters(f) && (
         <>
@@ -63,6 +64,6 @@ export default function FilterBar({ category, options, filters, onChange, onClea
           <button type="button" className="pill clear" onClick={() => onClear(category)}>Clear</button>
         </>
       )}
-    </div>
+    </ScrollFade>
   );
 }
