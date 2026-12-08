@@ -13,12 +13,12 @@ def test_invalid_weekend_is_rejected():
 
 
 def test_health_stays_fast_during_a_slow_search(monkeypatch):
-    def slow_search(city, weekend):
+    def slow_pipeline(city, coords, start_date, end_date, emit):
         time.sleep(1.5)
-        return {"city": city, "start_date": "2026-12-11", "end_date": "2026-12-13",
-                "concerts": [], "dining": [], "events": [], "locations": [], "errors": []}
+        emit({"type": "meta", "city": city, "start_date": start_date, "end_date": end_date, "coordinates": None})
+        emit({"type": "done", "errors": [], "timings_ms": {}})
 
-    monkeypatch.setattr(api, "run_all_agents", slow_search)
+    monkeypatch.setattr(api, "run_pipeline", slow_pipeline)
     client = TestClient(api.app)
 
     t = threading.Thread(target=lambda: client.post("/search", json={"city": "Denver", "weekend": "this"}))
@@ -34,6 +34,7 @@ def test_health_stays_fast_during_a_slow_search(monkeypatch):
 def test_cache_status_explains_failed_connection(monkeypatch):
     import cache
 
+    monkeypatch.setenv("CACHE_ENABLED", "true")
     monkeypatch.setenv("REDIS_URL", "redis://127.0.0.1:1/0")
     monkeypatch.setattr(cache, "_redis_client", None)
     monkeypatch.setattr(cache, "_connection_attempted", False)

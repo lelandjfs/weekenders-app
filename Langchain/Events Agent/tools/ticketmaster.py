@@ -7,7 +7,7 @@ Covers: Sports, Arts & Theatre, Family, Film, Comedy, etc.
 """
 
 import requests
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Optional
 from pydantic import BaseModel, Field
 from langchain_core.tools import tool
 from langsmith import traceable
@@ -154,7 +154,8 @@ def _search_classification(
                 "price_range": _extract_price_range(event.get("priceRanges", [])),
                 "url": event.get("url"),
                 "image": _extract_image(event.get("images", [])),
-                "source": "ticketmaster"
+                "source": "ticketmaster",
+                **_venue_coords(venue_info),
             })
 
         return formatted
@@ -165,6 +166,15 @@ def _search_classification(
         status = getattr(getattr(e, "response", None), "status_code", None)
         print(f"   ⚠️ Ticketmaster API error ({classification_name}): {type(e).__name__} (HTTP {status})")
         return []
+
+
+def _venue_coords(venue: Dict) -> Dict[str, Any]:
+    """Venue lat/lng (Ticketmaster sends strings) for the map view."""
+    loc = venue.get("location") or {}
+    try:
+        return {"lat": float(loc["latitude"]), "lng": float(loc["longitude"])}
+    except (KeyError, TypeError, ValueError):
+        return {"lat": None, "lng": None}
 
 
 def _format_location(venue: Dict) -> str:

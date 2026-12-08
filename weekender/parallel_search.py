@@ -3,7 +3,7 @@ Parallel AI Web Search Module
 ==============================
 
 Replaces Tavily for fast web search with pre-structured results.
-Uses Parallel AI REST API for 7-11x faster searches.
+Uses Parallel AI REST API (GA /v1/search, plus /v1/places/search for attractions).
 
 Benefits:
 - 4-5 second searches vs 30-55 seconds with Tavily
@@ -25,7 +25,16 @@ load_dotenv()
 
 # Parallel AI API configuration
 PARALLEL_API_KEY = os.getenv("PARALLEL_API_KEY")
-PARALLEL_SEARCH_URL = "https://api.parallel.ai/v1beta/search"
+PARALLEL_SEARCH_URL = "https://api.parallel.ai/v1/search"
+PARALLEL_PLACES_URL = "https://api.parallel.ai/v1/places/search"
+# "fast" ($1/1k, ~1s) is plenty for list pages that Haiku re-reads anyway;
+# override with PARALLEL_SEARCH_MODE=basic|advanced if quality ever lags.
+PARALLEL_SEARCH_MODE = os.getenv("PARALLEL_SEARCH_MODE", "fast")
+
+
+def _api_key() -> Optional[str]:
+    # Read at call time so a key added on Render applies without code changes
+    return os.getenv("PARALLEL_API_KEY") or PARALLEL_API_KEY
 
 
 def search_web(
@@ -34,7 +43,7 @@ def search_web(
     max_results: int = 10
 ) -> Dict[str, Any]:
     """
-    Execute a Parallel AI web search.
+    Execute a Parallel AI web search (GA /v1/search).
 
     Args:
         objective: Natural language description of what to find
@@ -44,44 +53,80 @@ def search_web(
     Returns:
         Dict with 'results' list containing structured excerpts
     """
-    if not PARALLEL_API_KEY:
+    key = _api_key()
+    if not key:
         print("   Warning: PARALLEL_API_KEY not set")
         record_error("Parallel AI web search", "config", "PARALLEL_API_KEY is not configured")
         return {"results": [], "error": "API key not configured"}
 
     try:
+        # /v1 shape: search_queries required; max_results lives in advanced_settings
         payload = {
             "objective": objective,
-            "search_queries": search_queries[:5],  # Parallel limits to 5 queries
-            "max_results": max_results,
-            "excerpts": {
-                "max_chars_per_result": 10000
-            }
+            "search_queries": search_queries[:5],
+            "mode": PARALLEL_SEARCH_MODE,
+            "max_chars_total": 40000,
+            "advanced_settings": {"max_results": max_results},
         }
 
         response = requests.post(
             PARALLEL_SEARCH_URL,
-            headers={
-                "Content-Type": "application/json",
-                "x-api-key": PARALLEL_API_KEY,
-                "parallel-beta": "search-extract-2025-10-10"
-            },
+            headers={"Content-Type": "application/json", "x-api-key": key},
             json=payload,
             timeout=30
         )
         response.raise_for_status()
-        data = response.json()
-
-        return data
+        return response.json()
 
     except requests.RequestException as e:
         record_request_exception("Parallel AI web search", e)
-        print(f"   Warning: Parallel search error: {e}")
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        print(f"   Warning: Parallel search error: {type(e).__name__} (HTTP {status})")
         return {"results": [], "error": str(e)}
     except Exception as e:
         record_error("Parallel AI web search", "error", f"{type(e).__name__}: unexpected response")
         print(f"   Warning: Parallel search error: {e}")
         return {"results": [], "error": str(e)}
+
+
+def search_places(
+    query: str,
+    location: str,
+    latitude: Optional[float] = None,
+    longitude: Optional[float] = None,
+    max_results: int = 20,
+    mode: str = "fast",
+) -> List[Dict[str, Any]]:
+    """Parallel Places API: places matching ``query`` in ``location`` ($1/1k in fast mode)."""
+    key = _api_key()
+    if not key:
+        record_error("Parallel Places", "config", "PARALLEL_API_KEY is not configured")
+        return []
+    body: Dict[str, Any] = {
+        "query": query,
+        "location": location,
+        "mode": mode,
+        "advanced_settings": {"max_results": max_results},
+    }
+    if latitude is not None and longitude is not None:
+        body["latitude"], body["longitude"] = latitude, longitude
+    try:
+        response = requests.post(
+            PARALLEL_PLACES_URL,
+            headers={"Content-Type": "application/json", "x-api-key": key},
+            json=body,
+            timeout=20,
+        )
+        response.raise_for_status()
+        return response.json().get("results", []) or []
+    except requests.RequestException as e:
+        record_request_exception("Parallel Places", e)
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        print(f"   Warning: Parallel Places error for '{query}': {type(e).__name__} (HTTP {status})")
+        return []
+    except ValueError:
+        record_error("Parallel Places", "error", "Unexpected (non-JSON) response")
+        return []
 
 
 def search_restaurants(city: str, neighborhoods: List[str] = None) -> List[Dict[str, Any]]:

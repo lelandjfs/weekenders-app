@@ -40,7 +40,10 @@ def test_missing_keys_are_reported():
 
 
 def test_ticketmaster_auth_failure_is_classified(monkeypatch):
-    monkeypatch.setitem(tool_globals(runner.TOOLS["search_ticketmaster"]), "TICKETMASTER_API_KEY", "dummy")
+    for tool_name in ("search_ticketmaster", "search_ticketmaster_events"):
+        g = tool_globals(runner.TOOLS[tool_name])
+        key_name = next(k for k in ("TICKETMASTER_API_KEY", "TICKETMASTER_KEY") if k in g)
+        monkeypatch.setitem(g, key_name, "dummy")
 
     def fake_get(url, **kwargs):
         resp = requests.Response()
@@ -51,7 +54,7 @@ def test_ticketmaster_auth_failure_is_classified(monkeypatch):
     monkeypatch.setattr(requests, "get", fake_get)
     results = runner.run_all_agents("Denver", "this")
     tm_errors = [e for e in results["errors"] if e["source"] == "Ticketmaster"]
-    assert tm_errors and tm_errors[0]["type"] == "auth"
+    assert tm_errors and {e["type"] for e in tm_errors} == {"auth"}
     assert "SECRET" not in str(results["errors"])
 
 

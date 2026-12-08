@@ -5,6 +5,10 @@ Redis Cache for Weekender
 Caches API responses to avoid redundant calls and failures.
 TTL: 3 days
 
+Caching is OFF by default (CACHE_ENABLED unset/false): every search hits the
+APIs live. Set CACHE_ENABLED=true (plus REDIS_URL) to turn it back on; no code
+change needed.
+
 Supports:
 - Upstash Redis (via REDIS_URL env var)
 - Local Redis (localhost:6379 fallback)
@@ -31,9 +35,17 @@ RETRY_AFTER_SECONDS = 60
 CACHE_TTL = timedelta(days=3)
 
 
+def cache_enabled() -> bool:
+    """Caching is opt-in via CACHE_ENABLED=true/1/yes."""
+    return os.getenv("CACHE_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def get_redis() -> redis.Redis:
     """Get Redis client (lazy initialization)."""
     global _redis_client, _connection_attempted, _last_attempt, _last_error
+
+    if not cache_enabled():
+        return None
 
     if _connection_attempted:
         if _redis_client is not None or (time.time() - _last_attempt) < RETRY_AFTER_SECONDS:

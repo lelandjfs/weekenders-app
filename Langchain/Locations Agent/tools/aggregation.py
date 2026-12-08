@@ -73,7 +73,7 @@ def aggregate_locations(
 
     # Add Google Places results directly (already structured)
     for loc in google_places_results:
-        loc["source"] = "google_places"
+        loc.setdefault("source", "google_places")  # may be parallel_places
         all_locations.append(loc)
 
     print(f"   -> Starting with {len(google_places_results)} Google Places locations")
@@ -88,12 +88,23 @@ def aggregate_locations(
     unique_locations = _deduplicate(all_locations)
     print(f"   -> After deduplication: {len(unique_locations)} unique locations")
 
-    # Sort by rating (if available), then by name
-    unique_locations.sort(
-        key=lambda x: (-(x.get("rating") or 0), x.get("name", "").lower())
-    )
+    # Sort by rating (Parallel Places gives a tier instead of stars). The sort
+    # is stable, so equal scores keep the provider's relevance order.
+    unique_locations.sort(key=lambda x: -_score(x))
 
     return unique_locations
+
+
+_TIER_SCORE = {"excellent": 4.6, "great": 4.3, "very good": 4.2, "good": 4.0}
+
+
+def _score(loc: Dict[str, Any]) -> float:
+    try:
+        if loc.get("rating") is not None:
+            return float(loc["rating"])
+    except (TypeError, ValueError):
+        return 0.0
+    return _TIER_SCORE.get(str(loc.get("rating_tier") or "").lower(), 0.0)
 
 
 def _parse_web_pages_batched(
