@@ -15,8 +15,11 @@ Benefits:
 import os
 import re
 import requests
+from datetime import datetime
 from typing import List, Dict, Any, Optional, Set
 from dotenv import load_dotenv
+
+from diagnostics import record_error, record_request_exception
 
 load_dotenv()
 
@@ -43,6 +46,7 @@ def search_web(
     """
     if not PARALLEL_API_KEY:
         print("   Warning: PARALLEL_API_KEY not set")
+        record_error("Parallel AI web search", "config", "PARALLEL_API_KEY is not configured")
         return {"results": [], "error": "API key not configured"}
 
     try:
@@ -70,7 +74,12 @@ def search_web(
 
         return data
 
+    except requests.RequestException as e:
+        record_request_exception("Parallel AI web search", e)
+        print(f"   Warning: Parallel search error: {e}")
+        return {"results": [], "error": str(e)}
     except Exception as e:
+        record_error("Parallel AI web search", "error", f"{type(e).__name__}: unexpected response")
         print(f"   Warning: Parallel search error: {e}")
         return {"results": [], "error": str(e)}
 
@@ -88,7 +97,7 @@ def search_restaurants(city: str, neighborhoods: List[str] = None) -> List[Dict[
     objective = f"Find the best restaurants in {city}{hood_str} - hidden gems, local favorites, new openings, best dining experiences. Focus on quality restaurants that locals recommend."
 
     queries = [
-        f"best restaurants {city} 2025",
+        f"best restaurants {city} {datetime.now().year}",
         f"hidden gem restaurants {city} locals",
         f"new restaurant openings {city}",
         f"best dining {city} Eater"
@@ -127,7 +136,7 @@ def search_locations(city: str) -> List[Dict[str, Any]]:
 
     queries = [
         f"hidden gems {city} locals only",
-        f"best things to do {city} 2025",
+        f"best things to do {city} {datetime.now().year}",
         f"unique attractions {city}",
         f"{city} off beaten path"
     ]

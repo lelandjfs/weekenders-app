@@ -18,9 +18,6 @@ load_dotenv()
 # Ticketmaster Discovery API
 TICKETMASTER_API_KEY = os.getenv("TICKETMASTER_API_KEY")
 
-# Tavily API for web search
-TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
-
 # Anthropic API (for Claude)
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
 

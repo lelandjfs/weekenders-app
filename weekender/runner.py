@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from langsmith import traceable
 from config import setup_langsmith, get_local_ticketmaster_dates
 from cache import get_cached, set_cached
+from diagnostics import start_collection, record_error, dedupe, submit_with_context
 
 # Initialize LangSmith tracing at module load (before any @traceable functions run)
 setup_langsmith()
@@ -259,7 +260,8 @@ def fetch_concerts(city: str, lat: float, lon: float, start_date: str, end_date:
             "start_date": utc_start,
             "end_date": utc_end
         })
-        set_cached(cache_key, city, results, start_date, end_date)
+        if results:
+            set_cached(cache_key, city, results, start_date, end_date)
         return {"data": results, "error": None, "source": "Ticketmaster"}
     except Exception as e:
         print(f"   [Concerts] Error: {e}")
@@ -284,7 +286,8 @@ def fetch_events_ticketmaster(city: str, lat: float, lon: float, start_date: str
             "end_date": utc_end,
             "radius_miles": 20
         })
-        set_cached(cache_key, city, results, start_date, end_date)
+        if results:
+            set_cached(cache_key, city, results, start_date, end_date)
         return {"data": results, "error": None, "source": "Ticketmaster"}
     except Exception as e:
         print(f"   [Events] Ticketmaster error: {e}")
@@ -294,7 +297,7 @@ def fetch_events_ticketmaster(city: str, lat: float, lon: float, start_date: str
 
 @traceable(name="fetch_events_web", run_type="tool", metadata={"category": "events"})
 def fetch_events_web(city: str, start_date: str, end_date: str) -> dict:
-    """Fetch events from web sources (Tavily)."""
+    """Fetch events from web sources (Parallel AI)."""
     cache_key = "events_web"
     cached = get_cached(cache_key, city, start_date, end_date)
     if cached is not None:
@@ -307,7 +310,8 @@ def fetch_events_web(city: str, start_date: str, end_date: str) -> dict:
             "start_date": start_date,
             "end_date": end_date
         })
-        set_cached(cache_key, city, results, start_date, end_date)
+        if results:
+            set_cached(cache_key, city, results, start_date, end_date)
         return {"data": results, "error": None, "source": "Web Search"}
     except Exception as e:
         print(f"   [Events] Web error: {e}")
@@ -329,7 +333,8 @@ def fetch_neighborhoods(city: str) -> list:
             "city": city,
             "max_neighborhoods": 5
         })
-        set_cached(cache_key, city, results)
+        if results:
+            set_cached(cache_key, city, results)
         return results
     except Exception as e:
         print(f"   [Dining] Neighborhoods error: {e}")
@@ -350,7 +355,8 @@ def fetch_restaurants_google(city: str, neighborhoods: list) -> dict:
             "city": city,
             "neighborhoods": neighborhoods or []
         })
-        set_cached(cache_key, city, results)
+        if results:
+            set_cached(cache_key, city, results)
         return {"data": results, "error": None, "source": "Google Places"}
     except Exception as e:
         print(f"   [Dining] Google Places error: {e}")
@@ -372,7 +378,8 @@ def fetch_restaurants_web(city: str, neighborhoods: list) -> dict:
             "city": city,
             "neighborhoods": neighborhoods or []
         })
-        set_cached(cache_key, city, results)
+        if results:
+            set_cached(cache_key, city, results)
         return {"data": results, "error": None, "source": "Web Search"}
     except Exception as e:
         print(f"   [Dining] Web error: {e}")
@@ -393,7 +400,8 @@ def fetch_locations_google(city: str) -> dict:
         results = TOOLS['search_google_places_attractions'].invoke({
             "city": city
         })
-        set_cached(cache_key, city, results)
+        if results:
+            set_cached(cache_key, city, results)
         return {"data": results, "error": None, "source": "Google Places"}
     except Exception as e:
         print(f"   [Locations] Google Places error: {e}")
@@ -414,7 +422,8 @@ def fetch_locations_web(city: str) -> dict:
         results = TOOLS['search_web_locations'].invoke({
             "city": city
         })
-        set_cached(cache_key, city, results)
+        if results:
+            set_cached(cache_key, city, results)
         return {"data": results, "error": None, "source": "Web Search"}
     except Exception as e:
         print(f"   [Locations] Web error: {e}")
@@ -444,6 +453,7 @@ def aggregate_events_data(tm_results: list, web_results: list, city: str, start_
         return results
     except Exception as e:
         print(f"   [Events] Aggregation error: {e}")
+        record_error("Events aggregation", "error", f"{type(e).__name__} while aggregating events")
         return tm_results or []
 
 
@@ -464,6 +474,7 @@ def aggregate_restaurants_data(google_results: list, web_results: list, city: st
         return results
     except Exception as e:
         print(f"   [Dining] Aggregation error: {e}")
+        record_error("Dining aggregation", "error", f"{type(e).__name__} while aggregating dining")
         return google_results or []
 
 
@@ -483,6 +494,7 @@ def aggregate_locations_data(google_results: list, web_results: list, city: str)
         return results
     except Exception as e:
         print(f"   [Locations] Aggregation error: {e}")
+        record_error("Locations aggregation", "error", f"{type(e).__name__} while aggregating locations")
         return google_results or []
 
 
@@ -507,6 +519,9 @@ def _extract_data_and_errors(fetch_result: dict, errors_list: list) -> list:
 @traceable(name="weekender_pipeline", run_type="chain")
 def run_all_agents(city: str, weekend: str = "next") -> dict:
     """Run all data fetching in parallel, then aggregate."""
+    # Errors reported by tools that swallow exceptions (missing/expired keys, HTTP failures)
+    collected_errors = start_collection()
+
     coords = get_coordinates(city)
     start_date, end_date = get_weekend_dates(weekend)
 
@@ -548,18 +563,18 @@ def run_all_agents(city: str, weekend: str = "next") -> dict:
 
         # Only fetch coordinate-dependent data if we have coordinates
         if lat is not None and lon is not None:
-            futures[executor.submit(fetch_concerts, city, lat, lon, start_date, end_date)] = "concerts"
-            futures[executor.submit(fetch_events_ticketmaster, city, lat, lon, start_date, end_date)] = "events_tm"
+            futures[submit_with_context(executor, fetch_concerts, city, lat, lon, start_date, end_date)] = "concerts"
+            futures[submit_with_context(executor, fetch_events_ticketmaster, city, lat, lon, start_date, end_date)] = "events_tm"
         else:
             # Skip these if no coordinates
             fetch_results["concerts"] = {"data": [], "error": {"type": "error", "message": "No coordinates available"}, "source": "Ticketmaster"}
             fetch_results["events_tm"] = {"data": [], "error": {"type": "error", "message": "No coordinates available"}, "source": "Ticketmaster"}
 
         # These don't need coordinates
-        futures[executor.submit(fetch_events_web, city, start_date, end_date)] = "events_web"
-        futures[executor.submit(fetch_neighborhoods, city)] = "neighborhoods"
-        futures[executor.submit(fetch_locations_google, city)] = "locations_google"
-        futures[executor.submit(fetch_locations_web, city)] = "locations_web"
+        futures[submit_with_context(executor, fetch_events_web, city, start_date, end_date)] = "events_web"
+        futures[submit_with_context(executor, fetch_neighborhoods, city)] = "neighborhoods"
+        futures[submit_with_context(executor, fetch_locations_google, city)] = "locations_google"
+        futures[submit_with_context(executor, fetch_locations_web, city)] = "locations_web"
 
         for future in as_completed(futures):
             name = futures[future]
@@ -574,8 +589,8 @@ def run_all_agents(city: str, weekend: str = "next") -> dict:
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = {
-            executor.submit(fetch_restaurants_google, city, neighborhoods): "restaurants_google",
-            executor.submit(fetch_restaurants_web, city, neighborhoods): "restaurants_web",
+            submit_with_context(executor, fetch_restaurants_google, city, neighborhoods): "restaurants_google",
+            submit_with_context(executor, fetch_restaurants_web, city, neighborhoods): "restaurants_web",
         }
 
         for future in as_completed(futures):
@@ -633,6 +648,9 @@ def run_all_agents(city: str, weekend: str = "next") -> dict:
     except Exception as e:
         results["errors"].append({"source": "Locations Aggregation", "type": "error", "message": str(e)})
         results["locations"] = locations_google_data
+
+    # Merge errors that tools recorded instead of raising (e.g. PARALLEL_API_KEY missing)
+    results["errors"] = dedupe(results["errors"] + collected_errors)
 
     return results
 

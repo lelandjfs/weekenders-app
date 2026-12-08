@@ -25,6 +25,13 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import ANTHROPIC_API_KEY
 
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender"))
+try:
+    from diagnostics import record_request_exception
+except ImportError:  # tool used standalone, outside the Weekender API
+    def record_request_exception(*args, **kwargs):
+        pass
+
 # Import content filter
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender"))
 from content_filter import filter_content, batch_pages
@@ -215,6 +222,7 @@ Return restaurants as JSON.""")
         return data.get("restaurants", [])
 
     except Exception as e:
+        record_request_exception("Anthropic (Claude)", e)
         print(f"   Warning: Parse error: {e}")
         return []
 

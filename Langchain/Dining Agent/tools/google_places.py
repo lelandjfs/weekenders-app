@@ -22,6 +22,17 @@ from config import (
     MAX_RESULTS_PER_NEIGHBORHOOD
 )
 
+_WEEKENDER_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender")
+sys.path.append(_WEEKENDER_DIR)
+try:
+    from diagnostics import record_error, record_request_exception
+except ImportError:  # tool used standalone, outside the Weekender API
+    def record_error(*args, **kwargs):
+        pass
+
+    def record_request_exception(*args, **kwargs):
+        pass
+
 
 class GooglePlacesInput(BaseModel):
     """Input schema for Google Places search."""
@@ -104,6 +115,10 @@ def search_google_places(
 def _search_places_text(query: str, max_results: int = 10) -> List[Dict]:
     """Execute a text search query against Google Places API."""
     url = "https://places.googleapis.com/v1/places:searchText"
+    if not GOOGLE_PLACES_KEY:
+        record_error("Google Places", "config", "GOOGLE_PLACES_KEY is not configured")
+        return []
+
 
     headers = {
         "Content-Type": "application/json",
@@ -124,7 +139,10 @@ def _search_places_text(query: str, max_results: int = 10) -> List[Dict]:
         return data.get("places", [])
 
     except requests.RequestException as e:
-        print(f"   ⚠️ Google Places error: {e}")
+        record_request_exception("Google Places", e)
+        # str(e) can contain the request URL (and so the API key); log only the type/status
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        print(f"   ⚠️ Google Places error: {type(e).__name__} (HTTP {status})")
         return []
 
 

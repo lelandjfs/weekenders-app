@@ -27,6 +27,17 @@ from config import (
     get_city_coordinates
 )
 
+_WEEKENDER_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "..", "weekender")
+sys.path.append(_WEEKENDER_DIR)
+try:
+    from diagnostics import record_error, record_request_exception
+except ImportError:  # tool used standalone, outside the Weekender API
+    def record_error(*args, **kwargs):
+        pass
+
+    def record_request_exception(*args, **kwargs):
+        pass
+
 
 class GooglePlacesAttractionsInput(BaseModel):
     """Input schema for Google Places attractions search."""
@@ -109,6 +120,10 @@ def _search_places_text(
 ) -> List[Dict]:
     """Execute a text search query against Google Places API."""
     url = "https://places.googleapis.com/v1/places:searchText"
+    if not GOOGLE_PLACES_KEY:
+        record_error("Google Places", "config", "GOOGLE_PLACES_KEY is not configured")
+        return []
+
 
     headers = {
         "Content-Type": "application/json",
@@ -141,7 +156,10 @@ def _search_places_text(
         return data.get("places", [])
 
     except requests.RequestException as e:
-        print(f"   Warning: Google Places error for '{query}': {e}")
+        record_request_exception("Google Places", e)
+        # str(e) can contain the request URL (and so the API key); log only the type/status
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        print(f"   Warning: Google Places error for '{query}': {type(e).__name__} (HTTP {status})")
         return []
 
 
